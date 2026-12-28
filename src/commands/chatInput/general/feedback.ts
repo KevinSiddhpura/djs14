@@ -1,9 +1,17 @@
-import { Colors, TextInputStyle } from "discord.js";
+import { Colors, TextInputStyle, escapeMarkdown } from "discord.js";
 import Command from "../../../handlers/command";
-import modalHandler from "../../../handlers/interactions/modalHandler";
-import { CreateMessage, CreateModal } from "../../../lib/builders";
 import Database from "../../../handlers/database";
-import logger from "../../../lib/utils/logger";
+import modalHandler from "../../../handlers/interactions/modalHandler";
+import { CreateContainer, CreateMessage, CreateModal } from "../../../lib/builders";
+import { USABLE_ANYWHERE } from "../../../lib/utils/contexts";
+
+const MODAL_ID = "feedback:submit";
+
+const KINDS = [
+    { label: "Idea", value: "idea", description: "Something new you'd like to see" },
+    { label: "Bug", value: "bug", description: "Something that doesn't work" },
+    { label: "Other", value: "other" },
+];
 
 const feedbackDb = new Database("feedback.db");
 feedbackDb.createTable(
@@ -19,67 +27,50 @@ feedbackDb.createTable(
         "createdAt INTEGER NOT NULL",
     ].join(", ")
 );
+// Added in v4, so databases from older versions don't have them yet.
+feedbackDb.addMissingColumns("feedback_entries", {
+    kind: "TEXT NOT NULL DEFAULT 'other'",
+    canContact: "INTEGER NOT NULL DEFAULT 0",
+});
 
-modalHandler.registerPrefix("feedback:submit:", async (client, interaction) => {
-    const ownerId = interaction.customId.split(":").at(-1);
+modalHandler.register(MODAL_ID, async (client, interaction) => {
+    const { fields, user } = interaction;
+    const kind = fields.getRadioGroup("kind", true);
+    const topic = fields.getTextInputValue("topic");
+    const details = fields.getTextInputValue("details");
 
-    if (interaction.user.id !== ownerId) {
-        await new CreateMessage({ ephemeral: true })
-            .content("Only the command invoker can submit this feedback form.")
-            .send(interaction);
-        return;
-    }
+    feedbackDb.insert("feedback_entries", {
+        guildId: interaction.guildId,
+        channelId: interaction.channelId,
+        userId: user.id,
+        username: user.tag,
+        kind,
+        topic,
+        details,
+        canContact: Number(fields.getCheckbox("contact")),
+        createdAt: Date.now(),
+    });
 
-    const topic = interaction.fields.getTextInputValue("topic");
-    const details = interaction.fields.getTextInputValue("details");
+    const container = new CreateContainer({ color: Colors.Green })
+        .text("## Thanks for your feedback")
+        .text(`**${KINDS.find(({ value }) => value === kind)?.label ?? kind}:** ${escapeMarkdown(topic)}`)
+        .collapsible([{ label: "What you sent", content: escapeMarkdown(details).slice(0, 3000) }]);
 
-    try {
-        feedbackDb.insert("feedback_entries", {
-            guildId: interaction.guildId ?? null,
-            channelId: interaction.channelId ?? null,
-            userId: interaction.user.id,
-            username: interaction.user.tag,
-            topic,
-            details,
-            createdAt: Date.now(),
-        });
-    } catch (error) {
-        logger.error(`Failed to store feedback entry: ${error}`);
-
-        await new CreateMessage({ ephemeral: true })
-            .content("Feedback was received, but saving to database failed.")
-            .send(interaction);
-        return;
-    }
-
-    await new CreateMessage({
-        ephemeral: true,
-        embeds: [
-            {
-                title: "Feedback Received",
-                color: Colors.Green,
-                fields: [
-                    { name: "Topic", value: topic },
-                    { name: "Details", value: details.slice(0, 1024) },
-                ],
-                footer: { text: `Saved for ${interaction.user.tag}` },
-                timestamp: new Date(),
-            },
-        ],
-    }).send(interaction);
+    await new CreateMessage({ components: [container], ephemeral: true }).send(interaction);
 });
 
 new Command({
     name: "feedback",
     category: "General",
-    description: "Open a feedback modal and submit structured input.",
+    description: "Send an idea or report a bug.",
+    ...USABLE_ANYWHERE,
     runSlash: async (client, interaction) => {
-        const modal = new CreateModal(`feedback:submit:${interaction.user.id}`, "Feedback")
+        await new CreateModal(MODAL_ID, "Feedback")
+            .radioGroup({ customId: "kind", label: "What is it about?", options: KINDS })
             .textInput({
                 customId: "topic",
                 label: "Topic",
-                style: TextInputStyle.Short,
-                placeholder: "Bug report, idea, request...",
+                placeholder: "Dark mode, slow command...",
                 minLength: 3,
                 maxLength: 80,
             })
@@ -90,8 +81,8 @@ new Command({
                 placeholder: "Share enough details so we can act on this.",
                 minLength: 10,
                 maxLength: 1000,
-            });
-
-        await modal.show(interaction);
+            })
+            .checkbox({ customId: "contact", label: "You can contact me about this" })
+            .show(interaction);
     },
 });

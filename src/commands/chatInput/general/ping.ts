@@ -1,30 +1,25 @@
 import { Colors } from "discord.js";
 import Command from "../../../handlers/command";
-import { CreateMessage } from "../../../lib/builders";
+import { CreateContainer, CreateMessage } from "../../../lib/builders";
+import { USABLE_ANYWHERE } from "../../../lib/utils/contexts";
 
 new Command({
     name: "ping",
     category: "General",
     description: "Check bot and API latency.",
+    ...USABLE_ANYWHERE,
     runSlash: async (client, interaction) => {
-        const now = Date.now();
+        const startedAt = Date.now();
         await interaction.deferReply();
+        const roundTrip = Date.now() - startedAt;
 
-        const roundTrip = Date.now() - now;
-        const apiPing = Math.round(client.ws.ping);
+        // discord.js reports -1 until the first heartbeat.
+        const webSocket = client.ws.ping >= 0 ? `${Math.round(client.ws.ping)}ms` : "Not measured yet";
 
-        await new CreateMessage({
-            embeds: [
-                {
-                    title: "Pong",
-                    color: Colors.Green,
-                    fields: [
-                        { name: "Round Trip", value: `${roundTrip}ms`, inline: true },
-                        { name: "WebSocket", value: `${apiPing}ms`, inline: true },
-                    ],
-                    timestamp: new Date(),
-                },
-            ],
-        }).send(interaction);
+        const container = new CreateContainer({ color: Colors.Green })
+            .text("## Pong")
+            .text(`**Round trip:** ${roundTrip}ms\n**WebSocket:** ${webSocket}`);
+
+        await new CreateMessage({ components: [container] }).send(interaction);
     },
 });

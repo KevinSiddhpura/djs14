@@ -55,15 +55,18 @@ class AddonHandler {
         }
     }
 
+    /** Names of the addon files on disk, without their extension. */
+    private async findAddonFiles(): Promise<string[]> {
+        const files = await fs.readdir(this.addonsPath);
+        return files.filter(isModuleFile).map((file) => path.parse(file).name);
+    }
+
     /**
      * Load all addons from addons folder
      */
     async loadAddons(): Promise<number> {
         try {
-            const files = await fs.readdir(this.addonsPath);
-            for (const file of files.filter(isModuleFile)) {
-                await this.loadAddon(path.parse(file).name);
-            }
+            for (const name of await this.findAddonFiles()) await this.loadAddon(name);
 
             logger.info('AddonHandler', `Loaded ${this.addons.size} addon(s)`);
             return this.addons.size;
@@ -71,6 +74,22 @@ class AddonHandler {
             logger.error('AddonHandler', `Failed to load addons: ${errorMessage(error)}`);
             return 0;
         }
+    }
+
+    /**
+     * Match the addons folder: reload what is loaded, load new files and drop deleted ones.
+     */
+    async reloadAll(): Promise<{ loaded: string[]; failed: string[] }> {
+        for (const name of [...this.addons.keys()]) await this.unloadAddon(name);
+
+        const loaded: string[] = [];
+        const failed: string[] = [];
+        for (const name of await this.findAddonFiles()) {
+            const isLoaded = await this.loadAddon(name);
+            const isReady = isLoaded && (!this.addonConfig.get(name)?.enabled || (await this.enableAddon(name)));
+            (isReady ? loaded : failed).push(name);
+        }
+        return { loaded, failed };
     }
 
     /**

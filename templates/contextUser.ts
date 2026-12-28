@@ -1,30 +1,20 @@
-import { ApplicationCommandType, Colors } from "discord.js";
+// Copy this file into src/commands/context/user/ and change the import paths to "../../../".
+import { ApplicationCommandType, Colors, TimestampStyles, time } from "discord.js";
 import Command from "../src/handlers/command";
-import { CreateMessage } from "../src/lib/builders";
+import { CreateContainer, CreateMessage } from "../src/lib/builders";
 
 new Command({
-    name: "User Snapshot",
+    name: "Example User Command",
     type: ApplicationCommandType.User,
     category: "Context-User",
     runContextUser: async (client, interaction) => {
-        await interaction.deferReply();
-
         const user = interaction.targetUser;
 
-        await new CreateMessage({
-            embeds: [
-                {
-                    title: "Context User Template",
-                    color: Colors.Aqua,
-                    description: [
-                        `User: <@${user.id}>`,
-                        `Username: ${user.tag}`,
-                        `Created: <t:${Math.floor(user.createdTimestamp / 1000)}:R>`,
-                    ].join("\n"),
-                    footer: { text: `ID: ${user.id}` },
-                    timestamp: new Date(),
-                },
-            ],
-        }).send(interaction);
+        const container = new CreateContainer({ color: Colors.Aqua }).section({
+            text: ["## User template", `${user} joined Discord ${time(user.createdAt, TimestampStyles.RelativeTime)}.`],
+            accessory: { url: user.displayAvatarURL(), description: "Avatar" },
+        });
+
+        await new CreateMessage({ components: [container] }).send(interaction);
     },
 });

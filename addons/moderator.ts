@@ -1,16 +1,21 @@
 import {
     ApplicationCommandOptionType,
     Colors,
+    DiscordAPIError,
     PermissionFlagsBits,
+    RESTJSONErrorCodes,
+    TimestampStyles,
+    time,
     type ChatInputCommandInteraction,
     type Client,
-    type GuildMember,
 } from 'discord.js';
 import Addon from '../src/lib/utils/addonBase';
 import { AddonCommand } from '../src/lib/utils/addonBase';
-import { CreateMessage, CreateEmbed } from '../src/lib/builders';
+import { CreateContainer, CreateMessage } from '../src/lib/builders';
 import Database from '../src/handlers/database';
+import Pagination from '../src/handlers/pagination';
 import Utils from '../src/lib/utils';
+import logger from '../src/lib/utils/logger';
 
 const modDb = new Database('moderation.db');
 modDb.createTable(
@@ -32,21 +37,17 @@ modDb.createTable(
 
 type ModInteraction = ChatInputCommandInteraction<'cached'>;
 
-interface HistoryEntry {
+interface HistoryRow {
+    id: number;
     guildId: string;
     action: 'TIMEOUT' | 'KICK' | 'BAN' | 'TEMPBAN';
     targetId: string;
     moderatorId: string;
-    reason: string;
-    durationMs?: number | null;
-    expiresAt?: number | null;
-    resolved?: number;
-}
-
-interface HistoryRow extends Required<HistoryEntry> {
-    id: number;
+    reason: string | null;
+    durationMs: number | null;
+    expiresAt: number | null;
+    resolved: number;
     createdAt: number;
-    resolvedAt: number | null;
 }
 
 /** Permission a member needs for each subcommand. */
@@ -96,7 +97,7 @@ class Moderator extends Addon {
             name: 'Moderator',
             developer: 'Kevin',
             description: 'Basic moderation toolkit with history and temp bans.',
-            version: '1.0.0',
+            version: '2.0.0',
             enabled: true,
         });
     }
@@ -140,44 +141,34 @@ class Moderator extends Addon {
         }
     }
 
-    canActOnTarget(interaction: ModInteraction, targetMember: GuildMember): { ok: true } | { ok: false; message: string } {
-        if (targetMember.id === interaction.user.id) {
-            return { ok: false, message: 'You cannot moderate yourself.' };
-        }
-
-        if (targetMember.id === interaction.client.user.id) {
-            return { ok: false, message: 'You cannot moderate the bot.' };
-        }
-
-        if (interaction.guild.ownerId !== interaction.user.id && interaction.member.roles.highest.position <= targetMember.roles.highest.position) {
-            return { ok: false, message: 'You cannot moderate a member with an equal or higher role.' };
-        }
-
-        const botMember = interaction.guild.members.me;
-        if (botMember && botMember.roles.highest.position <= targetMember.roles.highest.position) {
-            return { ok: false, message: 'Bot role is not high enough to moderate this member.' };
-        }
-
-        return { ok: true };
-    }
-
     sanitizeReason(reason: string | null): string {
-        return reason?.trim() || 'No reason provided.';
+        return reason?.trim().slice(0, 400) || 'No reason provided.';
     }
 
-    addHistoryEntry({ guildId, action, targetId, moderatorId, reason, durationMs = null, expiresAt = null, resolved = 0 }: HistoryEntry) {
+    addHistoryEntry(
+        interaction: ModInteraction,
+        entry: Pick<HistoryRow, 'action' | 'targetId' | 'reason'> & { durationMs?: number; expiresAt?: number }
+    ) {
         modDb.insert('mod_history', {
-            guildId,
-            action,
-            targetId,
-            moderatorId,
-            reason,
-            durationMs,
-            expiresAt,
-            resolved,
+            guildId: interaction.guildId,
+            moderatorId: interaction.user.id,
+            durationMs: null,
+            expiresAt: null,
+            resolved: 0,
             createdAt: Date.now(),
-            resolvedAt: null,
+            ...entry,
         });
+    }
+
+    /** A new ban replaces earlier temporary ones, so they must not lift it when they expire. */
+    resolveTempBans(guildId: string, targetId: string) {
+        modDb
+            .getDatabase()
+            .prepare(
+                `UPDATE mod_history SET resolved = 1, resolvedAt = ?
+                 WHERE guildId = ? AND targetId = ? AND action = 'TEMPBAN' AND resolved = 0`
+            )
+            .run(Date.now(), guildId, targetId);
     }
 
     getHistory(guildId: string, targetId: string | null, limit: number): HistoryRow[] {
@@ -223,267 +214,175 @@ class Moderator extends Addon {
 
             try {
                 await guild.bans.remove(row.targetId, 'Temporary ban expired');
-            } catch {
-                // Ignore errors (e.g. user already unbanned)
+            } catch (error) {
+                const isAlreadyUnbanned = error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownBan;
+                if (!isAlreadyUnbanned) {
+                    // Keep the entry so the next sweep tries again.
+                    logger.warn('Moderator', `Could not lift the temporary ban of ${row.targetId} in ${row.guildId}: ${error}`);
+                    continue;
+                }
             }
 
             db.prepare('UPDATE mod_history SET resolved = 1, resolvedAt = ? WHERE id = ?').run(Date.now(), row.id);
         }
     }
 
-    async runTimeout(interaction: ModInteraction) {
-        const targetUser = interaction.options.getUser('user', true);
-        const durationInput = interaction.options.getString('duration', true);
-        const reason = this.sanitizeReason(interaction.options.getString('reason'));
+    private async fail(interaction: ModInteraction, message: string) {
+        await new CreateMessage({ content: message }).send(interaction);
+    }
 
-        const durationMs = parseDuration(durationInput);
-        if (!durationMs || durationMs < 5_000 || durationMs > 28 * 24 * 60 * 60 * 1000) {
-            await new CreateMessage({ ephemeral: true })
-                .content(this.t('invalidDuration', 'Invalid duration. Use values like 10m, 2h, or 7d.'))
-                .send(interaction);
-            return;
-        }
+    private async confirm(interaction: ModInteraction, title: string, color: number, summary: string, reason: string) {
+        const container = new CreateContainer({ color })
+            .text(`## ${title}\n${summary}`)
+            .separator()
+            .text(`**Reason:** ${reason}\n**Moderator:** ${interaction.user}`);
 
-        const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
-        if (!targetMember) {
-            await new CreateMessage({ ephemeral: true })
-                .content('Target member not found in this server.')
-                .send(interaction);
-            return;
-        }
+        await new CreateMessage({ components: [container] }).send(interaction);
+    }
 
-        const gate = this.canActOnTarget(interaction, targetMember);
-        if (!gate.ok) {
-            await new CreateMessage({ ephemeral: true }).content(gate.message).send(interaction);
-            return;
-        }
+    /**
+     * Check that the moderator and the bot may act on the target.
+     * The member is null when the target isn't in the server.
+     */
+    private async checkTarget(interaction: ModInteraction, targetId: string) {
+        if (targetId === interaction.user.id) return { problem: 'You cannot moderate yourself.' };
+        if (targetId === interaction.client.user.id) return { problem: 'You cannot moderate the bot.' };
 
-        if (!targetMember.moderatable) {
-            await new CreateMessage({ ephemeral: true })
-                .content('This member cannot be timed out by the bot (role or permission mismatch).')
-                .send(interaction);
-            return;
-        }
-
-        await targetMember.timeout(durationMs, reason);
-
-        this.addHistoryEntry({
-            guildId: interaction.guildId,
-            action: 'TIMEOUT',
-            targetId: targetUser.id,
-            moderatorId: interaction.user.id,
-            reason,
-            durationMs,
+        const member = await interaction.guild.members.fetch(targetId).catch((error) => {
+            if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember) return null;
+            throw error;
         });
 
-        await new CreateMessage({
-            ephemeral: true,
-            embeds: [
-                new CreateEmbed()
-                    .title('Timeout Applied')
-                    .color(Colors.Orange)
-                    .description(`${targetUser} was timed out for **${formatDuration(durationMs)}**.`)
-                    .fields([
-                        { name: 'Reason', value: reason },
-                        { name: 'Moderator', value: interaction.user.toString(), inline: true },
-                    ])
-                    .timestamp(),
-            ],
-        }).send(interaction);
+        if (member && interaction.guild.ownerId !== interaction.user.id) {
+            if (interaction.member.roles.highest.comparePositionTo(member.roles.highest) <= 0) {
+                return { problem: 'You cannot moderate a member with an equal or higher role.' };
+            }
+        }
+        return { member };
+    }
+
+    async runTimeout(interaction: ModInteraction) {
+        const targetUser = interaction.options.getUser('user', true);
+        const reason = this.sanitizeReason(interaction.options.getString('reason'));
+
+        const durationMs = parseDuration(interaction.options.getString('duration', true));
+        if (!durationMs || durationMs < 5_000 || durationMs > 28 * 24 * 60 * 60 * 1000) {
+            return this.fail(interaction, this.t('invalidDuration', 'Invalid duration. Use values like 10m, 2h, or 7d.'));
+        }
+
+        const { member, problem } = await this.checkTarget(interaction, targetUser.id);
+        if (problem) return this.fail(interaction, problem);
+        if (!member) return this.fail(interaction, 'Target member not found in this server.');
+        if (!member.moderatable) {
+            return this.fail(interaction, 'The bot cannot time out this member. Check its role position and permissions.');
+        }
+
+        await member.timeout(durationMs, reason);
+        this.addHistoryEntry(interaction, { action: 'TIMEOUT', targetId: targetUser.id, reason, durationMs });
+        await this.confirm(
+            interaction,
+            'Timeout applied',
+            Colors.Orange,
+            `${targetUser} was timed out for **${formatDuration(durationMs)}**.`,
+            reason
+        );
     }
 
     async runKick(interaction: ModInteraction) {
         const targetUser = interaction.options.getUser('user', true);
         const reason = this.sanitizeReason(interaction.options.getString('reason'));
-        const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
 
-        if (!targetMember) {
-            await new CreateMessage({ ephemeral: true })
-                .content('Target member not found in this server.')
-                .send(interaction);
-            return;
+        const { member, problem } = await this.checkTarget(interaction, targetUser.id);
+        if (problem) return this.fail(interaction, problem);
+        if (!member) return this.fail(interaction, 'Target member not found in this server.');
+        if (!member.kickable) {
+            return this.fail(interaction, 'The bot cannot kick this member. Check its role position and permissions.');
         }
 
-        const gate = this.canActOnTarget(interaction, targetMember);
-        if (!gate.ok) {
-            await new CreateMessage({ ephemeral: true }).content(gate.message).send(interaction);
-            return;
-        }
-
-        if (!targetMember.kickable) {
-            await new CreateMessage({ ephemeral: true })
-                .content('This member cannot be kicked by the bot (role or permission mismatch).')
-                .send(interaction);
-            return;
-        }
-
-        await targetMember.kick(reason);
-
-        this.addHistoryEntry({
-            guildId: interaction.guildId,
-            action: 'KICK',
-            targetId: targetUser.id,
-            moderatorId: interaction.user.id,
-            reason,
-        });
-
-        await new CreateMessage({
-            ephemeral: true,
-            embeds: [
-                new CreateEmbed()
-                    .title('Member Kicked')
-                    .color(Colors.Red)
-                    .description(`${targetUser.tag} was kicked.`)
-                    .fields([
-                        { name: 'Reason', value: reason },
-                        { name: 'Moderator', value: interaction.user.toString(), inline: true },
-                    ])
-                    .timestamp(),
-            ],
-        }).send(interaction);
+        await member.kick(reason);
+        this.addHistoryEntry(interaction, { action: 'KICK', targetId: targetUser.id, reason });
+        await this.confirm(interaction, 'Member kicked', Colors.Red, `${targetUser} was kicked.`, reason);
     }
 
     async runBan(interaction: ModInteraction) {
         const targetUser = interaction.options.getUser('user', true);
         const reason = this.sanitizeReason(interaction.options.getString('reason'));
-        const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
 
-        if (targetMember) {
-            const gate = this.canActOnTarget(interaction, targetMember);
-            if (!gate.ok) {
-                await new CreateMessage({ ephemeral: true }).content(gate.message).send(interaction);
-                return;
-            }
-        } else if (targetUser.id === interaction.user.id) {
-            await new CreateMessage({ ephemeral: true }).content('You cannot ban yourself.').send(interaction);
-            return;
+        const { member, problem } = await this.checkTarget(interaction, targetUser.id);
+        if (problem) return this.fail(interaction, problem);
+        if (member && !member.bannable) {
+            return this.fail(interaction, 'The bot cannot ban this member. Check its role position and permissions.');
         }
 
         await interaction.guild.members.ban(targetUser.id, { reason });
-
-        this.addHistoryEntry({
-            guildId: interaction.guildId,
-            action: 'BAN',
-            targetId: targetUser.id,
-            moderatorId: interaction.user.id,
-            reason,
-        });
-
-        await new CreateMessage({
-            ephemeral: true,
-            embeds: [
-                new CreateEmbed()
-                    .title('Member Banned')
-                    .color(Colors.DarkRed)
-                    .description(`${targetUser.tag} was banned.`)
-                    .fields([
-                        { name: 'Reason', value: reason },
-                        { name: 'Moderator', value: interaction.user.toString(), inline: true },
-                    ])
-                    .timestamp(),
-            ],
-        }).send(interaction);
+        this.resolveTempBans(interaction.guildId, targetUser.id);
+        this.addHistoryEntry(interaction, { action: 'BAN', targetId: targetUser.id, reason });
+        await this.confirm(interaction, 'Member banned', Colors.DarkRed, `${targetUser} was banned.`, reason);
     }
 
     async runTempBan(interaction: ModInteraction) {
         const targetUser = interaction.options.getUser('user', true);
-        const durationInput = interaction.options.getString('duration', true);
         const reason = this.sanitizeReason(interaction.options.getString('reason'));
 
-        const durationMs = parseDuration(durationInput);
+        const durationMs = parseDuration(interaction.options.getString('duration', true));
         if (!durationMs || durationMs < 60_000) {
-            await new CreateMessage({ ephemeral: true })
-                .content(this.t('invalidDuration', 'Invalid duration. Use values like 10m, 2h, or 7d.'))
-                .send(interaction);
-            return;
+            return this.fail(interaction, this.t('invalidDuration', 'Invalid duration. Use values like 10m, 2h, or 7d.'));
         }
 
-        const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
-        if (targetMember) {
-            const gate = this.canActOnTarget(interaction, targetMember);
-            if (!gate.ok) {
-                await new CreateMessage({ ephemeral: true }).content(gate.message).send(interaction);
-                return;
-            }
-        } else if (targetUser.id === interaction.user.id) {
-            await new CreateMessage({ ephemeral: true }).content('You cannot ban yourself.').send(interaction);
-            return;
+        const { member, problem } = await this.checkTarget(interaction, targetUser.id);
+        if (problem) return this.fail(interaction, problem);
+        if (member && !member.bannable) {
+            return this.fail(interaction, 'The bot cannot ban this member. Check its role position and permissions.');
         }
 
         const expiresAt = Date.now() + durationMs;
         await interaction.guild.members.ban(targetUser.id, {
-            reason: `${reason} | Temp ban for ${formatDuration(durationMs)}`,
+            reason: `Temp ban for ${formatDuration(durationMs)} | ${reason}`,
         });
-
-        this.addHistoryEntry({
-            guildId: interaction.guildId,
-            action: 'TEMPBAN',
-            targetId: targetUser.id,
-            moderatorId: interaction.user.id,
-            reason,
-            durationMs,
-            expiresAt,
-            resolved: 0,
-        });
-
-        await new CreateMessage({
-            ephemeral: true,
-            embeds: [
-                new CreateEmbed()
-                    .title('Temporary Ban Applied')
-                    .color(Colors.DarkGold)
-                    .description(`${targetUser.tag} was banned for **${formatDuration(durationMs)}**.`)
-                    .fields([
-                        { name: 'Reason', value: reason },
-                        { name: 'Expires', value: `<t:${Math.floor(expiresAt / 1000)}:F>` },
-                    ])
-                    .timestamp(),
-            ],
-        }).send(interaction);
+        this.resolveTempBans(interaction.guildId, targetUser.id);
+        this.addHistoryEntry(interaction, { action: 'TEMPBAN', targetId: targetUser.id, reason, durationMs, expiresAt });
+        await this.confirm(
+            interaction,
+            'Temporary ban applied',
+            Colors.DarkGold,
+            `${targetUser} was banned until ${time(new Date(expiresAt), TimestampStyles.LongDateShortTime)}.`,
+            reason
+        );
     }
 
     async runHistory(interaction: ModInteraction) {
         const user = interaction.options.getUser('user');
-        const maxLimit = Number(this.cfg('historyMaxLimit', 25));
-        const defaultLimit = Number(this.cfg('historyDefaultLimit', 10));
         const limit = Math.min(
-            maxLimit,
-            Math.max(1, interaction.options.getInteger('limit') || defaultLimit)
+            Number(this.cfg('historyMaxLimit', 25)),
+            interaction.options.getInteger('limit') ?? Number(this.cfg('historyDefaultLimit', 10))
         );
 
-        const rows = this.getHistory(interaction.guildId, user?.id || null, limit);
+        const rows = this.getHistory(interaction.guildId, user?.id ?? null, limit);
+        if (!rows.length) return this.fail(interaction, 'No moderation history found.');
 
-        if (!rows.length) {
-            await new CreateMessage({ ephemeral: true })
-                .content('No moderation history found for this query.')
-                .send(interaction);
-            return;
-        }
-
-        const lines = rows.map((row) => {
-            const created = `<t:${Math.floor(row.createdAt / 1000)}:R>`;
-            const duration = row.durationMs ? ` | duration: ${formatDuration(row.durationMs)}` : '';
-            const expires = row.expiresAt ? ` | expires: <t:${Math.floor(row.expiresAt / 1000)}:R>` : '';
-            const status = row.action === 'TEMPBAN' ? ` | resolved: ${row.resolved ? 'yes' : 'no'}` : '';
-            return `#${row.id} **${row.action}** - <@${row.targetId}> by <@${row.moderatorId}> ${created}${duration}${expires}${status}\nReason: ${row.reason || 'No reason provided.'}`;
+        const relative = (ms: number) => time(new Date(ms), TimestampStyles.RelativeTime);
+        const entries = rows.map((row) => {
+            const parts = [`**#${row.id} ${row.action}** <@${row.targetId}> by <@${row.moderatorId}> ${relative(row.createdAt)}`];
+            if (row.durationMs) parts.push(`Duration: ${formatDuration(row.durationMs)}`);
+            if (row.action === 'TEMPBAN' && row.expiresAt) parts.push(row.resolved ? 'No longer active' : `Ends ${relative(row.expiresAt)}`);
+            // Five full-length reasons would not fit on one page.
+            parts.push(`Reason: ${(row.reason ?? 'No reason provided.').slice(0, 500)}`);
+            return parts.join('\n');
         });
 
-        const chunks = Utils.splitArray(lines, 5);
-        const embed = new CreateEmbed()
-            .title('Moderation History')
-            .color(Colors.Blurple)
-            .description(user ? `Showing latest ${rows.length} action(s) for ${user}.` : `Showing latest ${rows.length} action(s) in this server.`)
-            .timestamp();
+        const chunks = Utils.splitArray(entries, 5);
+        const pages = chunks.map((chunk, index) => ({
+            components: [
+                new CreateContainer({ color: Colors.Blurple })
+                    .text(`## Moderation history\n${user ? `Latest actions for ${user}` : 'Latest actions in this server'}`)
+                    .separator()
+                    .text(chunk.join('\n\n'))
+                    .separator()
+                    .text(`-# Page ${index + 1} of ${chunks.length}`),
+            ],
+        }));
 
-        chunks.slice(0, 3).forEach((chunk, index) => {
-            embed.field({
-                name: `Entries ${index * 5 + 1}-${index * 5 + chunk.length}`,
-                value: chunk.join('\n\n').slice(0, 1024),
-                inline: false,
-            });
-        });
-
-        await new CreateMessage({ ephemeral: true, embeds: [embed] }).send(interaction);
+        await new Pagination(interaction, pages).paginate();
     }
 
     getCommands() {

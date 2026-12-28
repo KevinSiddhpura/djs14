@@ -1,8 +1,10 @@
-import { ApplicationCommandOptionType, Colors } from "discord.js";
-import Command from "../../../handlers/command";
-import logger from "../../../lib/utils/logger";
+import { ApplicationCommandOptionType, Colors, MessageFlags, codeBlock, escapeCodeBlock } from "discord.js";
 import util from "node:util";
-import { CreateEmbed } from "../../../lib/builders";
+import Command from "../../../handlers/command";
+import { CreateContainer, CreateMessage } from "../../../lib/builders";
+
+const truncate = (text: string, length: number) => (text.length > length ? `${text.slice(0, length)}...` : text);
+const formatCode = (text: string, length: number) => codeBlock("js", escapeCodeBlock(truncate(text, length)));
 
 new Command({
     name: "eval",
@@ -12,41 +14,29 @@ new Command({
     options: [{
         type: ApplicationCommandOptionType.String,
         name: "code",
-        description: "The code to evaluate.",
-        required: true
+        description: "The code to evaluate. It can use client and interaction.",
+        required: true,
     }],
-    aliases: ["e"],
     runSlash: async (client, interaction) => {
-        await interaction.deferReply();
-        const inputCode = interaction.options.getString("code", true);
+        // Results can hold private data, so only show them to the developer.
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const code = interaction.options.getString("code", true);
 
-        const baseEmbed = new CreateEmbed()
-            .title("Evaluated Code")
-            .field({
-                name: "Input",
-                value: `\`\`\`js\n${inputCode}\n\`\`\``,
-            })
-            .color(Colors.Aqua)
-            .footer(`Requested by ${interaction.user.username}`, interaction.user.displayAvatarURL())
-            .timestamp();
-
-        await interaction.editReply({
-            embeds: [baseEmbed.description("```Processing given code....```").build()]
-        });
-
+        let output: string;
+        let failed = false;
         try {
-            let evaled = await eval(inputCode);
-
-            if (typeof evaled !== "string") evaled = util.inspect(evaled, { depth: 1 });
-            if (evaled.length > 4000) evaled = evaled.substring(0, 4000) + "...";
-            await interaction.editReply({
-                embeds: [baseEmbed.description(`\`\`\`js\n${evaled}\n\`\`\``).color(Colors.Aqua).build()]
-            });
+            const result = await eval(code);
+            output = typeof result === "string" ? result : util.inspect(result, { depth: 1 });
         } catch (error) {
-            logger.error(error);
-            await interaction.editReply({
-                embeds: [baseEmbed.description(`\`\`\`js\n${error}\n\`\`\``).color(Colors.Red).build()]
-            })
+            output = String(error);
+            failed = true;
         }
-    }
+
+        const container = new CreateContainer({ color: failed ? Colors.Red : Colors.Aqua })
+            .text(failed ? "## Error" : "## Result")
+            .text(formatCode(output, 2500))
+            .collapsible([{ label: "Code", content: formatCode(code, 1000) }]);
+
+        await new CreateMessage({ components: [container] }).send(interaction);
+    },
 });

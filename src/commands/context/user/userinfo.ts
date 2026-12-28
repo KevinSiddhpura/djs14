@@ -1,37 +1,31 @@
-import { ApplicationCommandType, Colors } from "discord.js";
-import { CreateMessage } from "../../../lib/builders";
+import { ApplicationCommandType, Colors, TimestampStyles, time } from "discord.js";
 import Command from "../../../handlers/command";
+import { CreateContainer, CreateMessage } from "../../../lib/builders";
+import { USABLE_ANYWHERE } from "../../../lib/utils/contexts";
 
 new Command({
     name: "User Snapshot",
     type: ApplicationCommandType.User,
     category: "Context-User",
+    ...USABLE_ANYWHERE,
     runContextUser: async (client, interaction) => {
-        await interaction.deferReply();
-
         const user = interaction.targetUser;
-        const joinedTimestamp = interaction.inCachedGuild() ? interaction.targetMember?.joinedTimestamp : null;
+        const joinedAt = interaction.inCachedGuild() ? interaction.targetMember?.joinedAt : null;
 
-        return new CreateMessage({
-            embeds: [
-                {
-                    title: "User Snapshot",
-                    color: Colors.Aqua,
-                    description: [
-                        `> **User: ** <@${user.id}> (\`${user.username}\`)`,
-                        `> **Joined Server**: ${joinedTimestamp ? `<t:${Math.floor(joinedTimestamp / 1000)}:R>` : "Unknown"}`,
-                        `> **Joined Discord**: <t:${(user.createdTimestamp / 1000).toFixed(0)}:R>`,
-                    ].join("\n"),
-                    thumbnail: {
-                        url: user.displayAvatarURL(),
-                    },
-                    footer: {
-                        text: `ID: ${user.id}`,
-                        iconURL: user.displayAvatarURL(),
-                    },
-                    timestamp: new Date(),
-                }
-            ],
-        }).send(interaction);
-    }
+        const details = [
+            `**User:** ${user} (\`${user.username}\`)`,
+            `**Joined Discord:** ${time(user.createdAt, TimestampStyles.RelativeTime)}`,
+        ];
+        if (joinedAt) details.push(`**Joined server:** ${time(joinedAt, TimestampStyles.RelativeTime)}`);
+
+        const container = new CreateContainer({ color: Colors.Aqua })
+            .section({
+                text: ["## User snapshot", details.join("\n")],
+                accessory: { url: user.displayAvatarURL({ size: 256 }), description: "Avatar" },
+            })
+            .separator()
+            .text(`-# User ID: ${user.id}`);
+
+        await new CreateMessage({ components: [container] }).send(interaction);
+    },
 });

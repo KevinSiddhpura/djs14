@@ -52,6 +52,17 @@ class Database {
         return this;
     }
 
+    /** Add columns that an existing table doesn't have yet. Existing rows get the column's default value. */
+    addMissingColumns(table: string, columns: Record<string, string>) {
+        const existing = this.database.prepare("SELECT name FROM pragma_table_info(?)").pluck().all(table);
+
+        for (const [name, definition] of Object.entries(columns)) {
+            if (existing.includes(name)) continue;
+            this.database.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`).run();
+        }
+        return this;
+    }
+
     deleteTable(name: string) {
         if (!name) throw new Error("[DB] Missing name parameter.");
 

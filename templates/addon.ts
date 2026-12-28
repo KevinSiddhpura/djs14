@@ -3,7 +3,9 @@
 // These import paths are written for files inside /addons.
 
 import Addon from '../src/lib/utils/addonBase';
+import { Colors, PermissionFlagsBits } from 'discord.js';
 import { AddonCommand, AddonEvent } from '../src/lib/utils/addonBase';
+import { CreateContainer, CreateMessage } from '../src/lib/builders';
 
 class MyAddon extends Addon {
   private runtimeCounter = 0;
@@ -60,14 +62,17 @@ class MyAddon extends Addon {
       new AddonCommand({
         name: 'my-addon-status',
         description: 'Show addon runtime status',
+        defaultMemberPermissions: PermissionFlagsBits.ManageGuild,
         owner: this.metadata.name,
         runSlash: async (client, interaction) => {
           const title = this.t('statusTitle', 'Status');
           const label = this.t('counterLabel', 'Counter');
 
-          await interaction.reply(
-            `**${title}**\n${label}: ${this.runtimeCounter}\nEnabled: ${this.getConfig().enabled}`
-          );
+          const container = new CreateContainer({ color: Colors.Blurple })
+            .text(`## ${title}`)
+            .text(`**${label}:** ${this.runtimeCounter}`);
+
+          await new CreateMessage({ components: [container], ephemeral: true }).send(interaction);
         },
       }),
     ];

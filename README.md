@@ -1,87 +1,26 @@
 # Djs14
 
-## Prerequisites
-- Node.js v24+
+A Discord bot template in TypeScript, built on [discord.js](https://discord.js.org) v14.
+
 ## Features
-- Written in TypeScript.
-- Efficient command and event handling tailored for Discord.js v14.
-- **Addon System**: Load, enable, disable, and manage plugins dynamically
-- **Admin Management**: Addon manager command for admin control
-## Included Commands
-- Slash: `/help`, `/ping`, `/server`, `/ui`, `/feedback`, `/eval` (dev only)
-- Admin: `/addon` (manage addons)
-## Builder API
-Use the built-in builders from `src/lib/builders`:
+- Slash, prefix, user and message commands, with autocomplete and one place for permission checks.
+- Short builders for Components V2 layouts, overflow menus, collapsibles and every modal input.
+- Addons you can turn on, turn off and reload from Discord.
+- Commands that work in servers, in DMs or as a user-installed app.
+- SQLite storage.
 
-```js
-import { CreateMessage, CreateEmbed, CreateComponents, CreateModal } from "../src/lib/builders";
+## Getting started
+You need Node.js 24 or newer, and a bot from the [Discord Developer Portal](https://discord.com/developers/applications).
 
-const embed = new CreateEmbed()
-	.title("Hello")
-	.description("Fluent message API")
-	.timestamp()
-	.build();
-
-await new CreateMessage({
-	content: "Example response",
-	embeds: [
-		embed,
-		{ title: "Or plain object embeds", description: "Fast and IDE friendly" }
-	],
-	components: [[
-		CreateComponents.button({ customId: "example:click", label: "Click Me" })
-	]],
-}).send(interaction);
-```
-
-`CreateMessage` supports content, embeds, components, files, allowed mentions, and context-aware sending (`reply`, `followUp`, or `send`).
-`CreateComponents` supports button + all select menu builders, and `CreateModal` supports modal creation with Discord's label-component model.
-
-Constructor payload style is fully supported:
-
-```js
-new CreateMessage({
-	content: "Xyz",
-	embeds: [{ title: "Sample" }],
-	components: [[CreateComponents.button({ customId: "demo", label: "Demo" })]],
-	files: [],
-	ephemeral: true,
-});
-```
-
-Modal example:
-
-```js
-const modal = new CreateModal(`feedback:submit:${interaction.user.id}`, "Feedback")
-	.textInput({
-		customId: "topic",
-		label: "Topic",
-		style: TextInputStyle.Short,
-		minLength: 3,
-		maxLength: 80,
-	})
-	.textInput({
-		customId: "details",
-		label: "Details",
-		style: TextInputStyle.Paragraph,
-		minLength: 10,
-		maxLength: 1000,
-	});
-
-await modal.show(interaction);
-```
-
-## Getting Started
-1. Clone the repository:
+1. Clone the repository and install the dependencies:
 ```
 git clone https://github.com/KevinSiddhpura/djs14.git
-```
-2. Navigate to the bot directory and install dependencies:
-```
+cd djs14
 npm ci
 ```
-3. Copy `example.env` to `.env` and set `DISCORD_TOKEN`.
-4. Copy `src/example.config.ts` to `src/config.ts` and update values.
+2. Copy `example.env` to `.env` and set `DISCORD_TOKEN`. Never commit or share this file.
+3. Copy `src/example.config.ts` to `src/config.ts` and set your own values.
+4. In the Developer Portal, under Bot, turn on **Message Content Intent**. If you don't need prefix commands, remove `GuildMessages` and `MessageContent` from `clientIntents` instead.
 5. Build and start the bot:
 ```
 npm run build
@@ -97,27 +36,165 @@ npm start
 | `npm test` | Runs the tests. They don't connect to Discord. |
 
 ## Configuration
-- Store the bot token in a `.env` file.
-- Configure bot settings in `src/config.ts`:
-- `dev_guild`: guild ID for dev command registration.
-- `devs`: developer user IDs for dev-only commands.
-- `clientIntents`: keep minimal intents by default.
-- `commandRegistration.scope`: `auto`, `guild`, or `global`.
+Set these in `src/config.ts`:
+
+| Setting | Purpose |
+| --- | --- |
+| `dev_guild` | Server ID for `npm run dev` and for the `guild` scope. |
+| `devs` | User IDs that can run dev-only commands and skip `adminOnly`. |
+| `clientIntents` | Gateway intents. Keep this list short. |
+| `commandRegistration.scope` | `auto` and `global` register commands everywhere, `guild` only in `dev_guild`. |
+| `prefixes` | Prefixes for commands that define `runLegacy`. |
+| `paginationButtons` | Emoji, style and visibility of the page buttons. |
+
+Set `LOG_LEVEL` in `.env` to `error`, `warn`, `info` or `debug`.
+
+## Included commands
+| Command | Who can use it |
+| --- | --- |
+| `/help`, `/ping`, `/ui`, `/feedback`, User Snapshot, Message Snapshot | Everyone, also in DMs |
+| `/server` | Everyone in a server |
+| `/addon` | Administrators |
+| `/eval` | Users listed in `devs` |
+| `/moderation` (moderator addon) | See below |
+
+`/moderation` checks each action separately:
+
+| Action | Permission needed |
+| --- | --- |
+| `timeout`, `history` | Moderate Members |
+| `kick` | Kick Members |
+| `ban`, `tempban` | Ban Members |
+
+## Writing commands
+Files in `src/commands` load on their own. Start from a file in `templates`.
+
+```ts
+import { InteractionContextType, PermissionFlagsBits } from "discord.js";
+import Command from "../../../handlers/command";
+
+new Command({
+    name: "announce",
+    category: "General",
+    description: "Post an announcement.",
+    contexts: [InteractionContextType.Guild],
+    defaultMemberPermissions: PermissionFlagsBits.ManageGuild,
+    descriptionLocalizations: { de: "Eine Ankündigung posten." },
+    runSlash: async (client, interaction) => {
+        await interaction.reply("Hello!");
+    },
+});
+```
+
+- `contexts` sets where a command shows up, and `integrationTypes` sets whether servers, users or both can install it. Spread `USABLE_ANYWHERE` from `src/lib/utils/contexts` for commands that work everywhere. Discord ignores both for commands registered in a single server, so test them with the `global` scope.
+- To let users install the app, turn on **User Install** under Installation in the Developer Portal.
+- `adminOnly`, `devOnly`, `allowedRoles` and `allowedChannels` are checked by the bot on every use.
+- `defaultMemberPermissions` is applied by Discord, and server admins can change it. Prefix commands check it in the bot.
+- When a command throws, the error is logged and the user gets a short reply.
+
+### Buttons, menus and forms
+Register a handler for a custom ID, or for every ID that starts with a prefix:
+
+```ts
+import componentHandler from "../../../handlers/interactions/componentHandler";
+import modalHandler from "../../../handlers/interactions/modalHandler";
+
+componentHandler.registerPrefix("poll:vote:", async (client, interaction) => {
+    const option = interaction.customId.split(":").at(-1);
+    await interaction.reply(`You voted for ${option}.`);
+});
+
+modalHandler.register("report", async (client, interaction) => {
+    const files = interaction.fields.getUploadedFiles("proof");
+    await interaction.reply(`Received ${files?.size ?? 0} files.`);
+});
+```
+
+## Builders
+Import them from `src/lib/builders`.
+
+### Containers (Components V2)
+```ts
+const container = new CreateContainer({ color: Colors.Blurple })
+    .section({
+        text: ["## Weekly report", "Everything looks good."],
+        accessory: CreateComponents.overflowMenu([
+            { items: [{ customId: "report:refresh", label: "Refresh" }, { customId: "report:delete", label: "Delete", danger: true }] },
+        ]),
+    })
+    .separator()
+    .collapsible([{ label: "Details", content: "Hidden until opened" }])
+    .row([CreateComponents.button({ customId: "report:share", label: "Share" })]);
+
+await new CreateMessage({ components: [container] }).send(interaction);
+```
+
+- `CreateMessage` turns on Components V2 when it finds a container or an overflow menu. Discord doesn't allow `content` or `embeds` in those messages.
+- Mentions in containers don't ping anyone unless you set `allowedMentions`.
+- Limits are 40 components and 4,000 characters of text per message.
+
+### Embeds
+```ts
+await new CreateMessage({
+    content: "Example response",
+    embeds: [{ title: "Hello", description: "Plain objects and CreateEmbed both work." }],
+    components: [[CreateComponents.button({ customId: "example:click", label: "Click me" })]],
+    ephemeral: true,
+}).send(interaction);
+```
+
+`send()` replies, follows up or sends, depending on the target. Use `build()` to get a payload for `update()` or `editReply()`.
+
+### Modals
+```ts
+await new CreateModal("report", "Report a problem")
+    .radioGroup({
+        customId: "kind",
+        label: "Kind",
+        options: [{ label: "Bug", value: "bug" }, { label: "Spam", value: "spam" }],
+    })
+    .textInput({ customId: "details", label: "Details", style: TextInputStyle.Paragraph })
+    .fileUpload({ customId: "proof", label: "Screenshots", required: false, fileTypes: ["image"] })
+    .show(interaction);
+```
+
+`text`, `stringMenu`, `userMenu`, `roleMenu`, `channelMenu`, `mentionableMenu`, `checkboxGroup`, `checkbox` and `colorPicker` work the same way. A modal has room for five parts.
+
+### Pagination
+```ts
+await new Pagination(interaction, [{ content: "Page 1" }, { content: "Page 2" }]).paginate();
+```
+
+Pages take the same options as `CreateMessage`.
 
 ## Addons
-Put addons in the `addons` folder as `.ts` or `.js` files. `templates/addon.ts` is a starting point. Use `/addon` to enable, disable or reload them. When running the built bot, run `npm run build` before you reload an addon.
+Put `.ts` or `.js` files in `addons`, starting from `templates/addon.ts`. Settings are saved in `data/addons/<name>.config.js`.
 
-### Moving from v3
+Use `/addon` to enable, disable or reload an addon. **Reload all** in its menu also picks up new and deleted files. When you run the built bot, run `npm run build` first.
+
+## Moving from v3
+**Setup**
+- Use Node.js 24 or newer, and run `npm run build` before `npm start`.
 - Rename `src/config.js` to `src/config.ts`, or keep the `.js` file. Both work.
-- Internal modules now use default exports. In a CommonJS addon, change `const Addon = require("../src/lib/utils/addonBase")` to `const { default: Addon } = require("../src/lib/utils/addonBase")`. The same applies to `Command`, `Database` and `Utils`. The builders are still named exports.
+- Your databases and addon settings in `data` keep working.
+
+**Code**
+- Internal modules use default exports. In a CommonJS addon, change `const Addon = require("../src/lib/utils/addonBase")` to `const { default: Addon } = require("../src/lib/utils/addonBase")`. The same goes for `Command`, `Database` and `Utils`. The builders are still named exports.
 - `src/utils/utils` is gone. Use `src/lib/utils`.
 - An addon's `getCommands()` must return `AddonCommand` objects, not plain objects.
-- `CreateMessage` objects can no longer be passed straight to discord.js. Use `.send(target)` or `.build()`.
+- `CreateMessage` objects can't be passed straight to discord.js. Use `.send(target)` or `.build()`.
+- `new Pagination(target, pages)` takes the interaction or message to answer, and sends the first page itself.
+
+**Behavior**
+- `/moderation` is no longer limited to administrators. See the permissions table above.
+- `/addon` has a `name` option instead of the Jump button.
+- `/eval` answers are only visible to the developer who ran it.
 
 ## Resources
-- [Discord.js Guide](https://discordjs.guide/#before-you-begin)
-- [Discord.js Documentation](https://discord.js.org/docs/packages/discord.js/main)
-- [Better-Sqlite3 Documentation](https://github.com/WiseLibs/better-sqlite3/blob/HEAD/docs/api.md)
+- [discord.js guide](https://discordjs.guide)
+- [discord.js documentation](https://discord.js.org/docs/packages/discord.js/14.29.0)
+- [Discord component reference](https://docs.discord.com/developers/components/reference)
+- [better-sqlite3 documentation](https://github.com/WiseLibs/better-sqlite3/blob/HEAD/docs/api.md)
 
 ## Acknowledgments
 This project is a continuous effort. I will appreciate your feedbacks.

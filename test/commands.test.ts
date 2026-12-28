@@ -57,8 +57,9 @@ test("option filters, limits and permissions reach Discord", async () => {
 });
 
 test("context menu commands register without description or options", async () => {
+    const everywhere = { contexts: [0, 1, 2], integration_types: [0, 1] };
     const command = (await register()).find(({ name }) => name === "User Snapshot");
-    assert.deepEqual(command, { name: "User Snapshot", type: ApplicationCommandType.User, nsfw: false });
+    assert.deepEqual(command, { name: "User Snapshot", type: ApplicationCommandType.User, nsfw: false, ...everywhere });
 });
 
 test("invalid and duplicate commands are skipped", () => {
