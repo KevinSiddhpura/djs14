@@ -25,7 +25,7 @@ function getButtonRow(currentPageIndex: number, pageCount: number) {
     return buttons
         .filter(({ button }) => button.showButton)
         .map(({ customId, disabled, button: { emoji, style, label } }) =>
-            CreateComponents.button({ customId, emoji, style, label: label || " ", disabled })
+            CreateComponents.button({ customId, emoji, style, label, disabled })
         );
 }
 

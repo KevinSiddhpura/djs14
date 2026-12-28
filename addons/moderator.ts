@@ -59,6 +59,9 @@ const REQUIRED_PERMISSIONS = {
     history: PermissionFlagsBits.ModerateMembers,
 };
 
+// Longer bans should be permanent, and very large numbers are not valid dates.
+const MAX_TEMP_BAN_MS = 5 * 365 * 24 * 60 * 60 * 1000;
+
 type Subcommand = keyof typeof REQUIRED_PERMISSIONS;
 
 function parseDuration(input: string): number | null {
@@ -135,10 +138,9 @@ class Moderator extends Addon {
     }
 
     async onUnload() {
-        if (this.sweepTimer) {
-            clearInterval(this.sweepTimer);
-            this.sweepTimer = null;
-        }
+        await this.onDisable();
+        // Reloading the addon opens the database again.
+        modDb.close();
     }
 
     sanitizeReason(reason: string | null): string {
@@ -325,7 +327,7 @@ class Moderator extends Addon {
         const reason = this.sanitizeReason(interaction.options.getString('reason'));
 
         const durationMs = parseDuration(interaction.options.getString('duration', true));
-        if (!durationMs || durationMs < 60_000) {
+        if (!durationMs || durationMs < 60_000 || durationMs > MAX_TEMP_BAN_MS) {
             return this.fail(interaction, this.t('invalidDuration', 'Invalid duration. Use values like 10m, 2h, or 7d.'));
         }
 

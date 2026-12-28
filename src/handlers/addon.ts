@@ -185,12 +185,12 @@ class AddonHandler {
             // Unregister commands and events
             await this.unregisterAddonHandlers(addonName);
 
-            // Call lifecycle hook
-            await addon.onUnload(this.client);
-
-            // Remove from maps
+            // Remove from maps first, so an error in the hook can't block a reload
             this.addons.delete(addonName);
             this.addonConfig.delete(addonName);
+
+            // Call lifecycle hook
+            await addon.onUnload(this.client);
 
             logger.info('AddonHandler', `Unloaded addon: ${addon.metadata.name}`);
             return true;

@@ -33,7 +33,7 @@ npm start
 | `npm run build` | Compiles `src` and `addons` into `dist`. Run it again after every change before `npm start`. |
 | `npm run reset-cmds` | Starts the built bot and clears its registered commands. |
 | `npm run typecheck` | Checks types, including the templates and tests. |
-| `npm test` | Runs the tests. They don't connect to Discord. |
+| `npm test` | Runs the tests against a small local stand-in for Discord. No token needed. |
 
 ## Configuration
 Set these in `src/config.ts`:
