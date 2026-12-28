@@ -1,11 +1,14 @@
-import type { Message, MessageComponentInteraction, RepliableInteraction } from "discord.js";
+import { MessageFlags, type Message, type MessageComponentInteraction, type RepliableInteraction } from "discord.js";
 import config from "../config";
 import { CreateComponents, CreateMessage } from "../lib/builders";
-import type { CreateMessageOptions } from "../lib/builders/CreateMessage";
+import type { BuiltMessage, CreateMessageOptions } from "../lib/builders/CreateMessage";
 import { handleRunError } from "../lib/utils/errors";
 import logger from "../lib/utils/logger";
 
+/** Pages must either all use containers or all use content and embeds. */
 export type Page = CreateMessage | CreateMessageOptions;
+
+type PagePayload = Omit<BuiltMessage, "flags"> & { flags?: MessageFlags.IsComponentsV2 };
 
 function getButtonRow(currentPageIndex: number, pageCount: number) {
     const { toFirst, toPrevious, toNext, toLast } = config.paginationButtons;
@@ -46,21 +49,24 @@ class Pagination {
         this.usersAllowed = [usersAllowed ?? owner].flat();
     }
 
-    private getPayload(withButtons = this.pages.length > 1) {
-        const { content, embeds, files, allowedMentions } = this.pages[this.currentPageIndex].build();
+    private getPayload(withButtons = this.pages.length > 1): PagePayload {
+        const { content, embeds, components = [], files, allowedMentions, flags = 0 } =
+            this.pages[this.currentPageIndex].build();
         const buttons = withButtons ? getButtonRow(this.currentPageIndex, this.pages.length) : [];
-
-        return {
-            content,
-            embeds: embeds ?? [],
-            components: buttons.length ? [CreateComponents.row(buttons)] : [],
+        const shared = {
+            components: buttons.length ? [...components, CreateComponents.row(buttons)] : components,
             files,
             allowedMentions,
         };
+
+        // Components V2 messages can't have content or embeds, not even empty ones.
+        return flags & MessageFlags.IsComponentsV2
+            ? { ...shared, flags: MessageFlags.IsComponentsV2 }
+            : { ...shared, content: content ?? "", embeds: embeds ?? [] };
     }
 
     /** Send the first page. Interaction replies are edited through the interaction, so this also works in DMs. */
-    private async send(): Promise<{ message: Message; edit: (payload: object) => Promise<unknown> }> {
+    private async send(): Promise<{ message: Message; edit: (payload: PagePayload) => Promise<unknown> }> {
         const { target } = this;
 
         if ("author" in target) {
@@ -68,7 +74,7 @@ class Pagination {
             return { message, edit: (payload) => message.edit(payload) };
         }
 
-        const edit = (payload: object) => target.editReply(payload);
+        const edit = (payload: PagePayload) => target.editReply(payload);
         if (target.deferred || target.replied) return { message: await target.editReply(this.getPayload()), edit };
 
         const response = await target.reply({ ...this.getPayload(), withResponse: true });

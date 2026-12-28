@@ -1,7 +1,10 @@
 import {
+    ActionRowBuilder,
+    ComponentType,
+    ContainerBuilder,
     EmbedBuilder,
     MessageFlags,
-    type ActionRowBuilder,
+    type APIMessageTopLevelComponent,
     type BaseMessageOptions,
     type EmbedData,
     type Message,
@@ -11,11 +14,17 @@ import {
 } from "discord.js";
 import safeReply, { type ReplyTarget } from "../utils/safeReply";
 import CreateComponents from "./CreateComponents";
+import CreateContainer from "./CreateContainer";
 import CreateEmbed from "./CreateEmbed";
 
 export type EmbedInput = CreateEmbed | EmbedBuilder | EmbedData;
-/** A finished row, a CreateComponents instance, or the shorthand `[buttonA, buttonB]`. */
-export type RowInput =
+type Row = ActionRowBuilder<MessageActionRowComponentBuilder>;
+type TopLevelBuilder = Row | ContainerBuilder;
+
+/** A row, the row shorthand `[buttonA, buttonB]`, or a container for Components V2. */
+export type ComponentInput =
+    | CreateContainer
+    | ContainerBuilder
     | ActionRowBuilder<MessageActionRowComponentBuilder>
     | CreateComponents
     | MessageActionRowComponentBuilder[];
@@ -24,7 +33,7 @@ export type FileInput = NonNullable<BaseMessageOptions["files"]>[number];
 export interface CreateMessageOptions {
     content?: string;
     embeds?: EmbedInput[];
-    components?: RowInput[];
+    components?: ComponentInput[];
     files?: FileInput[];
     /** Existing attachments to keep when the built payload is used to edit a message. */
     attachments?: MessageEditOptions["attachments"];
@@ -38,7 +47,7 @@ export interface CreateMessageOptions {
 export interface BuiltMessage {
     content?: string;
     embeds?: EmbedBuilder[];
-    components?: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+    components?: TopLevelBuilder[];
     files?: FileInput[];
     /** Existing attachments to keep when the built payload is used to edit a message. */
     attachments?: MessageEditOptions["attachments"];
@@ -46,10 +55,32 @@ export interface BuiltMessage {
     flags?: number;
 }
 
+/** Count components the way Discord does: collapsible items and menu groups are free, their contents are not. */
+function measure(components: APIMessageTopLevelComponent[]): { count: number; textLength: number } {
+    let count = 0;
+    let textLength = 0;
+
+    const visit = (value: unknown): void => {
+        if (Array.isArray(value)) {
+            value.forEach(visit);
+            return;
+        }
+        if (!value || typeof value !== "object") return;
+
+        const { type, content, components: children, accessory, items, groups } = value as Record<string, unknown>;
+        if (type !== undefined) count++;
+        if (type === ComponentType.TextDisplay) textLength += String(content).length;
+        [children, accessory, groups, type === ComponentType.Collapsible ? items : null].forEach(visit);
+    };
+
+    visit(components);
+    return { count, textLength };
+}
+
 class CreateMessage {
     private _content?: string;
     private _embeds: EmbedBuilder[] = [];
-    private _components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
+    private _components: TopLevelBuilder[] = [];
     private _files: FileInput[] = [];
     private _attachments?: MessageEditOptions["attachments"];
     private _allowedMentions?: MessageMentionOptions;
@@ -87,14 +118,15 @@ class CreateMessage {
         return this;
     }
 
-    component(value: RowInput): this {
+    component(value: ComponentInput): this {
         if (Array.isArray(value)) this._components.push(CreateComponents.row(value));
         else if (value instanceof CreateComponents) this._components.push(...value.build());
+        else if (value instanceof CreateContainer) this._components.push(value.build());
         else this._components.push(value);
         return this;
     }
 
-    components(values: RowInput[]): this {
+    components(values: ComponentInput[]): this {
         for (const value of values) this.component(value);
         return this;
     }
@@ -139,6 +171,17 @@ class CreateMessage {
         return this;
     }
 
+    private isComponentsV2(): boolean {
+        return (
+            Boolean(this._flags & MessageFlags.IsComponentsV2) ||
+            this._components.some(
+                (component) =>
+                    !(component instanceof ActionRowBuilder) ||
+                    component.components.some(({ data }) => data.type === ComponentType.OverflowMenu)
+            )
+        );
+    }
+
     validate(): this {
         if (this._content && this._content.length > 2000) {
             throw new Error("CreateMessage: content exceeds 2000 characters");
@@ -148,6 +191,16 @@ class CreateMessage {
             throw new Error("CreateMessage: embeds exceed Discord limit (10)");
         }
 
+        if (this.isComponentsV2()) {
+            if (this._content || this._embeds.length) {
+                throw new Error("CreateMessage: containers and overflow menus can't be combined with content or embeds");
+            }
+
+            const { count, textLength } = measure(this._components.map((component) => component.toJSON()));
+            if (count > 40) throw new Error(`CreateMessage: ${count} components exceed Discord limit (40)`);
+            if (textLength > 4000) throw new Error("CreateMessage: text exceeds 4000 characters");
+        }
+
         return this;
     }
 
@@ -155,7 +208,10 @@ class CreateMessage {
     build(): BuiltMessage {
         this.validate();
 
-        const flags = this._ephemeral ? this._flags | MessageFlags.Ephemeral : this._flags;
+        const isComponentsV2 = this.isComponentsV2();
+        let flags = this._flags;
+        if (this._ephemeral) flags |= MessageFlags.Ephemeral;
+        if (isComponentsV2) flags |= MessageFlags.IsComponentsV2;
 
         return {
             content: this._content,
@@ -163,7 +219,8 @@ class CreateMessage {
             components: this._components.length ? this._components : undefined,
             files: this._files.length ? this._files : undefined,
             attachments: this._attachments,
-            allowedMentions: this._allowedMentions,
+            // Unlike embeds, text in containers pings by default. Keep that opt-in.
+            allowedMentions: this._allowedMentions ?? (isComponentsV2 ? { parse: [] } : undefined),
             flags: flags || undefined,
         };
     }

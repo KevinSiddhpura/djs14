@@ -2,9 +2,10 @@ import "./setup";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import type { MessageComponentInteraction } from "discord.js";
+import { MessageFlags, type MessageComponentInteraction } from "discord.js";
 import InteractionRouter from "../src/handlers/interactions/router";
-import Pagination from "../src/handlers/pagination";
+import Pagination, { type Page } from "../src/handlers/pagination";
+import { CreateContainer } from "../src/lib/builders";
 import { createClient, createInteraction } from "./helpers";
 
 const { client } = createClient();
@@ -31,7 +32,7 @@ test("users get a reply when a handler fails", async () => {
     assert.match(replies[0].content, /Something went wrong/);
 });
 
-function startPagination(pages: string[]) {
+function startPagination(pages: Page[]) {
     const collector = new EventEmitter();
     const message = { createMessageComponentCollector: () => collector };
     const sent: any[] = [];
@@ -42,11 +43,11 @@ function startPagination(pages: string[]) {
         },
         editReply: async (payload: any) => sent.push(payload),
     });
-    return { collector, sent, run: () => new Pagination(interaction, pages.map((content) => ({ content }))).paginate() };
+    return { collector, sent, run: () => new Pagination(interaction, pages).paginate() };
 }
 
 test("pagination moves between pages and removes its buttons at the end", async () => {
-    const { collector, sent, run } = startPagination(["one", "two"]);
+    const { collector, sent, run } = startPagination([{ content: "one" }, { content: "two" }]);
     await run();
     assert.equal(sent[0].content, "one");
     assert.equal(sent[0].components.length, 1);
@@ -65,7 +66,16 @@ test("pagination moves between pages and removes its buttons at the end", async 
 });
 
 test("a single page has no buttons", async () => {
-    const { sent, run } = startPagination(["only"]);
+    const { sent, run } = startPagination([{ content: "only" }]);
     await run();
     assert.deepEqual(sent[0].components, []);
+});
+
+test("container pages keep their content and never send content or embeds", async () => {
+    const page = (text: string) => ({ components: [new CreateContainer().text(text)] });
+    const { sent, run } = startPagination([page("one"), page("two")]);
+    await run();
+    assert.equal(sent[0].components.length, 2);
+    assert.equal(sent[0].flags, MessageFlags.IsComponentsV2);
+    assert.equal("content" in sent[0] || "embeds" in sent[0], false);
 });
