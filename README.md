@@ -7,7 +7,7 @@ A Discord bot template in TypeScript, built on [discord.js](https://discord.js.o
 - Short builders for Components V2 layouts, overflow menus, collapsibles and every modal input.
 - Addons you can turn on, turn off and reload from Discord.
 - Commands that work in servers, in DMs or as a user-installed app.
-- SQLite storage.
+- SQLite storage, with automatic backups you can restore from Discord or the terminal.
 
 ## Getting started
 You need Node.js 24 or newer, and a bot from the [Discord Developer Portal](https://discord.com/developers/applications).
@@ -18,10 +18,9 @@ git clone https://github.com/KevinSiddhpura/djs14.git
 cd djs14
 npm ci
 ```
-2. Copy `example.env` to `.env` and set `DISCORD_TOKEN`. Never commit or share this file.
-3. Copy `src/example.config.ts` to `src/config.ts` and set your own values.
-4. In the Developer Portal, under Bot, turn on **Message Content Intent**. If you don't need prefix commands, remove `GuildMessages` and `MessageContent` from `clientIntents` instead.
-5. Build and start the bot:
+2. Copy `example.env` to `.env`. Set `DISCORD_TOKEN`, and add your user ID to `DEVS`. Never commit or share this file.
+3. In the Developer Portal, under Bot, turn on **Message Content Intent**. If you don't need prefix commands, remove `GuildMessages` and `MessageContent` from `CLIENT_INTENTS` instead.
+4. Build and start the bot:
 ```
 npm run build
 npm start
@@ -29,25 +28,50 @@ npm start
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Runs the TypeScript source, restarts on changes and registers commands in `dev_guild` only. |
+| `npm run dev` | Runs the TypeScript source, restarts on changes and registers commands in `DEV_GUILD` only. |
 | `npm run build` | Compiles `src` and `addons` into `dist`. Run it again after every change before `npm start`. |
+| `npm run backup` | Backs up the databases, or restores them. See [Database backups](#database-backups). |
 | `npm run reset-cmds` | Starts the built bot and clears its registered commands. |
 | `npm run typecheck` | Checks types, including the templates and tests. |
 | `npm test` | Runs the tests against a small local stand-in for Discord. No token needed. |
 
 ## Configuration
-Set these in `src/config.ts`:
+Every setting is in `.env`. Restart the bot after a change. If a value is wrong, the bot doesn't start and tells you what to fix.
 
 | Setting | Purpose |
 | --- | --- |
-| `dev_guild` | Server ID for `npm run dev` and for the `guild` scope. |
-| `devs` | User IDs that can run dev-only commands and skip `adminOnly`. |
-| `clientIntents` | Gateway intents. Keep this list short. |
-| `commandRegistration.scope` | `auto` and `global` register commands everywhere, `guild` only in `dev_guild`. |
-| `prefixes` | Prefixes for commands that define `runLegacy`. |
-| `paginationButtons` | Emoji, style and visibility of the page buttons. |
+| `DISCORD_TOKEN` | Bot token. Required. |
+| `DEVS` | User IDs that can run developer commands and skip `adminOnly`, separated by commas. |
+| `DEV_GUILD` | Server ID for `npm run dev` and for the `guild` scope. |
+| `COMMAND_SCOPE` | `auto` and `global` register commands everywhere, `guild` only in `DEV_GUILD`. |
+| `PREFIXES` | Prefixes for commands that define `runLegacy`, separated by commas. |
+| `CLIENT_INTENTS` | Names of the gateway intents, separated by commas. Keep this list short. |
+| `BACKUP_AUTOMATIC` | `true` or `false`. |
+| `BACKUP_INTERVAL_HOURS` | Hours between automatic backups. |
+| `BACKUP_KEEP` | How many automatic backups to keep. |
+| `BACKUP_FOLDER` | Where backups are saved. |
+| `PAGINATION_*` | Emoji, style, label and visibility of the page buttons. |
+| `LOG_LEVEL` | `error`, `warn`, `info` or `debug`. |
+| `LOG_TIME`, `LOG_STACK` | Show times and error locations in the logs. |
 
-Set `LOG_LEVEL` in `.env` to `error`, `warn`, `info` or `debug`.
+[example.env](example.env) lists every setting with its default. In code, import them from `src/settings.ts`.
+
+## Database backups
+The bot backs up every database in `data` once a day and keeps the last 7 automatic backups. Addon settings in `data/addons` are not included.
+
+Use `/backup` to make, restore or delete a backup. The databases hold the data of every server, so only users in `DEVS` can run it. A restore works while the bot is running, and first backs up the current data so you can undo it.
+
+If the bot can't start, use the terminal after `npm run build`:
+
+| Command | What it does |
+| --- | --- |
+| `npm run backup` | Backs up the databases. |
+| `npm run backup list` | Lists the backups, newest first. |
+| `npm run backup restore <name>` | Restores a backup. Use `latest` for the newest one. |
+
+- Backups you make yourself stay until you delete them. The copies made before a restore have their own limit of `BACKUP_KEEP`.
+- Backups are on the same disk as the bot unless you change `BACKUP_FOLDER`.
+- A restore also brings back old moderation records. A temporary ban that was still active in the backup is lifted again when its time is up, even if that user was banned permanently since. Temporary bans made after the backup are forgotten and stay until you lift them. Check your ban list after a restore.
 
 ## Included commands
 | Command | Who can use it |
@@ -55,7 +79,7 @@ Set `LOG_LEVEL` in `.env` to `error`, `warn`, `info` or `debug`.
 | `/help`, `/ping`, `/ui`, `/feedback`, User Snapshot, Message Snapshot | Everyone, also in DMs |
 | `/server` | Everyone in a server |
 | `/addon` | Administrators |
-| `/eval` | Users listed in `devs` |
+| `/eval`, `/backup` | Users listed in `DEVS` |
 | `/moderation` (moderator addon) | See below |
 
 `/moderation` checks each action separately:
@@ -175,7 +199,7 @@ Use `/addon` to enable, disable or reload an addon. **Reload all** in its menu a
 ## Moving from v3
 **Setup**
 - Use Node.js 24 or newer, and run `npm run build` before `npm start`.
-- Rename `src/config.js` to `src/config.ts`, or keep the `.js` file. Both work.
+- Move the settings from `src/config.js` or `src/config.ts` to `.env`, as shown in `example.env`, then delete the old file. It is no longer read.
 - Your databases and addon settings in `data` keep working.
 
 **Code**

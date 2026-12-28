@@ -11,7 +11,16 @@ export interface TableDefinition {
     values: string;
 }
 
+/** Folder that holds every database, relative to where the bot is started. */
+export const DATA_FOLDER = "data";
+
 class Database {
+    /** Every database that is open in this process. */
+    private static readonly opened = new Set<Database>();
+
+    /** Table definitions used by this database, so they can be applied again after a restore. */
+    private readonly schema = new Map<string, { table: string; apply: () => void }>();
+
     readonly name: string;
     readonly fileName: string;
     private readonly database: SQLite.Database;
@@ -21,9 +30,22 @@ class Database {
 
         this.name = name;
         this.fileName = this.name.includes(".db") || this.name.includes(".sqlite") ? this.name : `${this.name}.db`;
-        this.database = new SQLite(path.join("data", this.fileName), {
+        this.database = new SQLite(path.join(DATA_FOLDER, this.fileName), {
             verbose: options.verbose ? console.log : undefined,
         });
+        Database.opened.add(this);
+    }
+
+    static isOpen(fileName: string): boolean {
+        return [...Database.opened].some((database) => database.fileName === fileName);
+    }
+
+    /** A restored backup can be older than the code. Add the tables and columns it doesn't have yet. */
+    static reapplySchema(fileName: string): void {
+        for (const database of Database.opened) {
+            if (database.fileName !== fileName) continue;
+            for (const { apply } of database.schema.values()) apply();
+        }
     }
 
     static createTableQuery(name: string, values: string) {
@@ -38,7 +60,11 @@ class Database {
         if (!name) throw new Error("[DB] Missing name parameter.");
         if (!values) throw new Error("[DB] Missing values parameter.");
 
-        this.database.prepare(Database.createTableQuery(name, values)).run();
+        const apply = () => {
+            this.database.prepare(Database.createTableQuery(name, values)).run();
+        };
+        apply();
+        this.schema.set(`create ${name}`, { table: name, apply });
         return this;
     }
 
@@ -54,12 +80,16 @@ class Database {
 
     /** Add columns that an existing table doesn't have yet. Existing rows get the column's default value. */
     addMissingColumns(table: string, columns: Record<string, string>) {
-        const existing = this.database.prepare("SELECT name FROM pragma_table_info(?)").pluck().all(table);
+        const apply = () => {
+            const existing = this.database.prepare("SELECT name FROM pragma_table_info(?)").pluck().all(table);
 
-        for (const [name, definition] of Object.entries(columns)) {
-            if (existing.includes(name)) continue;
-            this.database.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`).run();
-        }
+            for (const [name, definition] of Object.entries(columns)) {
+                if (existing.includes(name)) continue;
+                this.database.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`).run();
+            }
+        };
+        apply();
+        this.schema.set(`columns ${table} ${Object.keys(columns).join()}`, { table, apply });
         return this;
     }
 
@@ -67,6 +97,9 @@ class Database {
         if (!name) throw new Error("[DB] Missing name parameter.");
 
         this.database.prepare(`DROP TABLE IF EXISTS ${name}`).run();
+        for (const [key, { table }] of this.schema) {
+            if (table === name) this.schema.delete(key);
+        }
         return this;
     }
 
@@ -126,10 +159,11 @@ class Database {
 
     close() {
         this.database.close();
+        Database.opened.delete(this);
     }
 
     static initialize() {
-        const dataFolder = path.join("data");
+        const dataFolder = DATA_FOLDER;
         if (!fs.existsSync(dataFolder)) fs.mkdirSync(dataFolder);
 
         new Database("default.db").getDatabase();

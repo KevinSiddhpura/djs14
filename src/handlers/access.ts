@@ -1,5 +1,5 @@
 import { PermissionFlagsBits, type Guild, type GuildMember, type PermissionsBitField, type User } from "discord.js";
-import config from "../config";
+import config from "../settings";
 import Utils from "../lib/utils";
 import type Command from "./command";
 

@@ -1,5 +1,6 @@
 import type { Client } from "discord.js";
 import AddonHandler from "../../handlers/addon";
+import { startAutomaticBackups } from "../../handlers/backup";
 import Utils from "../../lib/utils";
 import logger from "../../lib/utils/logger";
 import type { BotEvent } from "../../types";
@@ -26,6 +27,9 @@ const event: BotEvent = {
                 logger.error("Addon system failed to initialize.");
             }
         }
+
+        // After the addons, so that the first backup includes their databases.
+        startAutomaticBackups();
 
         const didRegister = await Utils.registerCommands(client);
         if (!didRegister) {

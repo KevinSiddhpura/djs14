@@ -1,7 +1,7 @@
 import { ApplicationCommandType, type Client, type Guild, type GuildBasedChannel, type Role } from "discord.js";
 import fs from "node:fs";
 import path from "node:path";
-import config from "../config";
+import config from "../settings";
 import { getCommands, toApplicationCommandData } from "../handlers/command";
 import logger from "./utils/logger";
 import { isModuleFile } from "./utils/modules";

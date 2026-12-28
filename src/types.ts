@@ -28,6 +28,17 @@ export interface BotConfig {
     paginationButtons: Record<"toFirst" | "toPrevious" | "toNext" | "toLast", PaginationButtonConfig>;
 }
 
+/** Everything read from .env, except the token and the log settings. */
+export interface Settings extends BotConfig {
+    backup: {
+        automatic: boolean;
+        intervalHours: number;
+        /** How many automatic backups to keep. */
+        keep: number;
+        folder: string;
+    };
+}
+
 /** Shape of the default export of every file in src/events/<eventName>/. */
 export interface BotEvent {
     once?: boolean;

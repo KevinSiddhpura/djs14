@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ComponentType, MessageFlags, PermissionsBitField } from "discord.js";
-import config from "../src/config";
+import config from "../src/settings";
 import interactionEvent from "../src/events/interactionCreate/handleCommands";
 import AddonHandler from "../src/handlers/addon";
 import Database from "../src/handlers/database";

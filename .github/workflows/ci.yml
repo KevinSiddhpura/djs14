@@ -21,7 +21,6 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: cp src/example.config.ts src/config.ts
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
