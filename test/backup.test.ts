@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import SQLite from "better-sqlite3";
 import interactionEvent from "../src/events/interactionCreate/handleCommands";
 import { createBackup, deleteBackup, listBackups, nextBackupAt, restoreBackup, startAutomaticBackups } from "../src/handlers/backup";
 import Database from "../src/handlers/database";
@@ -97,18 +98,49 @@ test("a restore that fails halfway puts every database back", async () => {
     const backup = await createBackup("manual");
     reset("second");
     // Fail on zz.db, after notes.db was already restored.
-    const { reapplySchema } = Database;
-    Database.reapplySchema = (file) => {
-        if (file === "zz.db") throw new Error("disk problem");
-        reapplySchema(file);
-    };
-    try {
-        await assert.rejects(restoreBackup(backup.name), /disk problem/);
-    } finally {
-        Database.reapplySchema = reapplySchema;
-    }
+    db.keepOnRestore(() => () => {
+        throw new Error("disk problem");
+    });
+    await assert.rejects(restoreBackup(backup.name), /disk problem/);
     assert.deepEqual(texts(), ["second"]);
     db.close();
+});
+
+test("a database locked by another program is never reported as saved or restored", async (t) => {
+    const backup = await createBackup("manual");
+    reset("second");
+    const other = new SQLite("data/notes.db");
+    // Closing releases the lock, also when a check fails.
+    t.after(() => other.close());
+
+    for (const lock of ["BEGIN EXCLUSIVE", "BEGIN IMMEDIATE", "BEGIN; SELECT * FROM notes"]) {
+        other.exec(lock);
+        if (lock.includes("SELECT")) other.prepare("SELECT * FROM notes").all();
+        setTimeout(() => other.exec("ROLLBACK"), 400);
+        await restoreBackup(backup.name);
+        assert.deepEqual(texts(), ["first"], lock);
+        reset("second");
+    }
+
+    other.exec("BEGIN; SELECT * FROM notes");
+    other.prepare("SELECT * FROM notes").all();
+    await assert.rejects(restoreBackup(backup.name), /locked by another program/);
+    other.exec("ROLLBACK");
+    assert.deepEqual(texts(), ["second"]);
+
+    other.exec("BEGIN EXCLUSIVE");
+    const before = listBackups().length;
+    await assert.rejects(createBackup("manual"), /locked/);
+    assert.equal(listBackups().length, before);
+});
+
+test("leftovers of an old crashed backup are removed", async () => {
+    const [old, recent] = ["2020-01-01T00-00-00-000Z_auto", "2020-01-02T00-00-00-000Z_auto"].map((name) => `backup/${name}.unfinished`);
+    for (const folder of [old, recent]) fs.mkdirSync(folder, { recursive: true });
+    fs.utimesSync(old, 0, 0);
+    await createBackup("manual");
+    assert.deepEqual([fs.existsSync(old), fs.existsSync(recent)], [false, true]);
+    assert.equal(listBackups().length, 1);
 });
 
 test("only old automatic backups are removed", async () => {

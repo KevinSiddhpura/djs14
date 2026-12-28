@@ -17,10 +17,16 @@ export interface Backup {
 }
 
 const NAME = /^(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z_(auto|manual|before-restore)$/;
+/** Unfinished backups have another name, so they are never listed or restored. */
+const UNFINISHED = ".unfinished";
 const HOUR = 3_600_000;
 /** Pages copied before other work gets a turn. */
 const PAGES_PER_STEP = 1000;
 const ALL_PAGES = 0x7fffffff;
+/** How often and how long to wait for a database that another program has locked. */
+const LOCK_ATTEMPTS = 20;
+const LOCK_WAIT = 250;
+const DAY = 24 * HOUR;
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const backupFolder = () => path.resolve(settings.backup.folder);
@@ -39,28 +45,68 @@ function removeDatabase(file: string) {
     for (const suffix of ["", "-wal", "-shm", "-journal"]) fs.rmSync(file + suffix, { force: true });
 }
 
-/** Return what is wrong with a database file, or null when it is fine. */
-function findDamage(file: string): string | null {
-    let database: SQLite.Database | undefined;
-    try {
-        database = new SQLite(file, { fileMustExist: true });
-        const result = database.pragma("quick_check(1)", { simple: true });
-        return result === "ok" ? null : String(result);
-    } catch (error) {
-        return errorMessage(error);
-    } finally {
-        database?.close();
+const hasCode = (error: unknown, pattern: RegExp) => error instanceof SQLite.SqliteError && pattern.test(error.code);
+
+/** Try again for a while when another program has a database locked, without holding up the bot. */
+async function whenUnlocked<T>(file: string, task: () => T | Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await task();
+        } catch (error) {
+            if (!hasCode(error, /^SQLITE_(BUSY|LOCKED)/)) throw error;
+            if (attempt === LOCK_ATTEMPTS) throw new Error(`${path.basename(file)} is locked by another program.`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT));
     }
 }
 
-/** Copy a database with SQLite itself, which is safe while the bot has either file open. */
-async function copyDatabase(from: string, to: string, pagesPerStep: number) {
-    const source = new SQLite(from, { fileMustExist: true });
-    try {
-        await source.backup(to, { progress: () => pagesPerStep });
-    } finally {
-        source.close();
-    }
+/**
+ * Return what is wrong with a database file, or null when it is fine.
+ * Throws when it can't be checked, because a locked or unreadable file is not a damaged one.
+ */
+function findDamage(file: string): Promise<string | null> {
+    return whenUnlocked(file, () => {
+        let database: SQLite.Database | undefined;
+        try {
+            database = new SQLite(file, { fileMustExist: true, timeout: 0 });
+            const result = database.pragma("quick_check(1)", { simple: true });
+            return result === "ok" ? null : String(result);
+        } catch (error) {
+            if (hasCode(error, /^SQLITE_(CORRUPT|NOTADB)/)) return errorMessage(error);
+            throw error;
+        } finally {
+            database?.close();
+        }
+    });
+}
+
+/**
+ * Copy a database with SQLite itself, which is safe while the bot has either file open.
+ * When this fails, the target still has its old content.
+ */
+function copyDatabase(from: string, to: string, pagesPerStep: number): Promise<void> {
+    return whenUnlocked(from, async () => {
+        const source = new SQLite(from, { fileMustExist: true, timeout: 0 });
+        let target: SQLite.Database | undefined;
+        try {
+            target = new SQLite(to, { timeout: 0 });
+            const pages = (database: SQLite.Database) => database.pragma("page_count", { simple: true }) as number;
+            const version = () => target!.pragma("data_version", { simple: true });
+
+            const sourcePages = pages(source);
+            if (!sourcePages && !pages(target)) return;
+
+            // backup() also resolves when a lock kept it from starting or from saving, so check that it did both.
+            const before = version();
+            const { totalPages } = await source.backup(to, { progress: () => pagesPerStep });
+            if ((sourcePages && !totalPages) || version() === before) {
+                throw new SQLite.SqliteError("database is locked", "SQLITE_BUSY");
+            }
+        } finally {
+            target?.close();
+            source.close();
+        }
+    });
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -103,8 +149,24 @@ export const findBackup = (name: string): Backup | undefined => listBackups().fi
 /** Manual backups stay until someone deletes them. */
 function removeOldBackups(kind: BackupKind) {
     if (kind === "manual") return;
-    const old = listBackups().filter((backup) => backup.kind === kind).slice(settings.backup.keep);
-    for (const { name } of old) fs.rmSync(path.join(backupFolder(), name), { recursive: true, force: true });
+    try {
+        const old = listBackups().filter((backup) => backup.kind === kind).slice(settings.backup.keep);
+        for (const { name } of old) fs.rmSync(path.join(backupFolder(), name), { recursive: true, force: true });
+    } catch (error) {
+        // The backup or restore itself worked, so don't report it as failed.
+        logger.warn("Backup", `Could not remove old backups: ${errorMessage(error)}`);
+    }
+}
+
+/** Remove what a crash left behind. Newer ones can belong to a backup running in the terminal. */
+function removeUnfinishedBackups() {
+    const folder = backupFolder();
+    if (!fs.existsSync(folder)) return;
+    for (const name of fs.readdirSync(folder)) {
+        if (!name.endsWith(UNFINISHED) || !NAME.test(name.slice(0, -UNFINISHED.length))) continue;
+        const target = path.join(folder, name);
+        if (Date.now() - fs.statSync(target).mtimeMs > DAY) fs.rmSync(target, { recursive: true, force: true });
+    }
 }
 
 /** @param keepDamaged Copy files that SQLite can't read as they are, instead of failing. */
@@ -114,15 +176,15 @@ async function writeBackup(kind: BackupKind, keepDamaged = false): Promise<Backu
 
     const name = `${new Date().toISOString().replace(/[:.]/g, "-")}_${kind}`;
     const target = path.join(backupFolder(), name);
-    // Unfinished backups have another name, so they are never listed or restored.
-    const unfinished = `${target}.unfinished`;
+    const unfinished = target + UNFINISHED;
+    removeUnfinishedBackups();
     fs.mkdirSync(unfinished, { recursive: true });
 
     try {
         for (const file of files) {
             const from = path.join(DATA_FOLDER, file);
             const to = path.join(unfinished, file);
-            const damage = findDamage(from);
+            const damage = await findDamage(from);
 
             if (damage && !keepDamaged) throw new Error(`${file} is damaged: ${damage}`);
             if (damage) {
@@ -131,7 +193,7 @@ async function writeBackup(kind: BackupKind, keepDamaged = false): Promise<Backu
             }
 
             await copyDatabase(from, to, PAGES_PER_STEP);
-            const copyDamage = findDamage(to);
+            const copyDamage = await findDamage(to);
             if (copyDamage) throw new Error(`The copy of ${file} is damaged: ${copyDamage}`);
         }
         fs.renameSync(unfinished, target);
@@ -165,27 +227,35 @@ export function restoreBackup(name: string): Promise<{ restored: Backup; previou
         // Check everything before changing anything.
         const source = path.join(backupFolder(), name);
         for (const file of restored.files) {
-            const damage = findDamage(path.join(source, file.name));
+            const damage = await findDamage(path.join(source, file.name));
             if (damage) throw new Error(`${file.name} in this backup is damaged: ${damage}`);
         }
 
         fs.mkdirSync(DATA_FOLDER, { recursive: true });
-        const damaged = databaseFiles(DATA_FOLDER).filter((file) => findDamage(path.join(DATA_FOLDER, file)));
+        const existing = databaseFiles(DATA_FOLDER);
+        const damaged: string[] = [];
+        for (const file of existing) {
+            if (await findDamage(path.join(DATA_FOLDER, file))) damaged.push(file);
+        }
         const inUse = damaged.find((file) => Database.isOpen(file));
         if (inUse) throw new Error(`${inUse} is damaged. Stop the bot and restore with "npm run backup restore ${name}".`);
 
-        const existing = databaseFiles(DATA_FOLDER);
         const previous = existing.length ? await writeBackup("before-restore", true) : null;
 
         const changed: string[] = [];
         try {
             for (const { name: file } of restored.files) {
+                const finish = Database.beforeRestore(file);
                 const target = path.join(DATA_FOLDER, file);
-                changed.push(file);
-                // SQLite can't write over a file it can't read.
-                if (damaged.includes(file)) removeDatabase(target);
+                const isIntact = existing.includes(file) && !damaged.includes(file);
+                if (!isIntact) {
+                    changed.push(file);
+                    // SQLite can't write over a file it can't read.
+                    removeDatabase(target);
+                }
                 await copyDatabase(path.join(source, file), target, ALL_PAGES);
-                Database.reapplySchema(file);
+                if (isIntact) changed.push(file);
+                finish();
             }
         } catch (error) {
             await undoRestore(changed, existing, damaged, previous);

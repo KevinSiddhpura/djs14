@@ -71,7 +71,8 @@ If the bot can't start, use the terminal after `npm run build`:
 
 - Backups you make yourself stay until you delete them. The copies made before a restore have their own limit of `BACKUP_KEEP`.
 - Backups are on the same disk as the bot unless you change `BACKUP_FOLDER`.
-- A restore also brings back old moderation records. A temporary ban that was still active in the backup is lifted again when its time is up, even if that user was banned permanently since. Temporary bans made after the backup are forgotten and stay until you lift them. Check your ban list after a restore.
+- `/backup` keeps the temporary bans that are active now, whatever the backup says. A restore from the terminal can't, so check your ban list after one: an old temporary ban can lift a newer ban, and newer temporary bans don't end on their own.
+- In your own code, use `database.keepOnRestore()` for data that has to match what is active in Discord.
 
 ## Included commands
 | Command | Who can use it |
@@ -203,7 +204,7 @@ Use `/addon` to enable, disable or reload an addon. **Reload all** in its menu a
 - Your databases and addon settings in `data` keep working.
 
 **Code**
-- Internal modules use default exports. In a CommonJS addon, change `const Addon = require("../src/lib/utils/addonBase")` to `const { default: Addon } = require("../src/lib/utils/addonBase")`. The same goes for `Command`, `Database` and `Utils`. The builders are still named exports.
+- Internal modules use default exports. In a CommonJS addon, change `const Addon = require("../src/lib/utils/addonBase")` to `const { default: Addon } = require("../src/lib/utils/addonBase")`. The same goes for `Command`, `Database` and `Utils`. Code that read `src/config` now uses `src/settings`. The builders are still named exports.
 - `src/utils/utils` is gone. Use `src/lib/utils`.
 - An addon's `getCommands()` must return `AddonCommand` objects, not plain objects.
 - `CreateMessage` objects can't be passed straight to discord.js. Use `.send(target)` or `.build()`.

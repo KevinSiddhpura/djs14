@@ -21,6 +21,8 @@ class Database {
     /** Table definitions used by this database, so they can be applied again after a restore. */
     private readonly schema = new Map<string, { table: string; apply: () => void }>();
 
+    private readonly keepers: (() => () => void)[] = [];
+
     readonly name: string;
     readonly fileName: string;
     private readonly database: SQLite.Database;
@@ -40,12 +42,28 @@ class Database {
         return [...Database.opened].some((database) => database.fileName === fileName);
     }
 
-    /** A restored backup can be older than the code. Add the tables and columns it doesn't have yet. */
-    static reapplySchema(fileName: string): void {
-        for (const database of Database.opened) {
-            if (database.fileName !== fileName) continue;
-            for (const { apply } of database.schema.values()) apply();
-        }
+    /** Call before a restore changes the file, and call the returned function after it. */
+    static beforeRestore(fileName: string): () => void {
+        const finish = [...Database.opened]
+            .filter((database) => database.fileName === fileName)
+            .map((database) => {
+                const keep = database.keepers.map((read) => read());
+                return () => {
+                    // The backup can be older than the code. Add the tables and columns it doesn't have yet.
+                    for (const { apply } of database.schema.values()) apply();
+                    for (const write of keep) write();
+                };
+            });
+        return () => finish.forEach((run) => run());
+    }
+
+    /**
+     * Keep some data as it is when a backup is restored, such as what is still active in Discord.
+     * @param read Reads the current data, and returns a function that writes it to the restored database.
+     */
+    keepOnRestore(read: () => () => void) {
+        this.keepers.push(read);
+        return this;
     }
 
     static createTableQuery(name: string, values: string) {

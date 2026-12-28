@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import SQLite from "better-sqlite3";
 import { DiscordAPIError } from "discord.js";
 import interactionEvent from "../src/events/interactionCreate/handleCommands";
 import AddonHandler from "../src/handlers/addon";
+import { createBackup, restoreBackup } from "../src/handlers/backup";
 import { getCollection } from "../src/handlers/command";
 import Utils from "../src/lib/utils";
 import { createClient, createInteraction } from "./helpers";
@@ -117,6 +119,25 @@ test("temporary bans are lifted once, retried on errors and replaced by newer ba
         await sweepLater(t);
         assert.equal(lifted.length, 1);
     });
+});
+
+test("restoring a backup keeps the temporary bans that are active now", async () => {
+    const db = new SQLite("data/moderation.db");
+    const add = db.prepare(
+        `INSERT INTO mod_history (guildId, action, targetId, moderatorId, resolved, createdAt, expiresAt)
+         VALUES ('1', 'TEMPBAN', ?, '2', 0, ?, 5)`
+    );
+    db.exec("DELETE FROM mod_history");
+    add.run("replaced", 1);
+    add.run("still banned", 2);
+    const backup = await createBackup("manual");
+    db.exec("UPDATE mod_history SET resolved = 1 WHERE targetId = 'replaced'");
+    add.run("newer", 3);
+
+    await restoreBackup(backup.name);
+    const active = db.prepare("SELECT targetId FROM mod_history WHERE resolved = 0 ORDER BY createdAt").pluck().all();
+    db.close();
+    assert.deepEqual(active, ["still banned", "newer"]);
 });
 
 test("reloading picks up changes to the addon file", async () => {
