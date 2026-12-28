@@ -49,12 +49,6 @@ new Command({
             return;
         }
 
-        const initialMessage = await new CreateMessage({
-            content: "Loading help pages...",
-            fetchReply: true,
-        }).send(interaction);
-        if (!initialMessage) return;
-
         const chunks = Utils.splitArray(visible, 6);
         const pages = chunks.map((chunk, index) => ({
             content: `Page ${index + 1}/${chunks.length}`,
@@ -68,6 +62,6 @@ new Command({
             ],
         }));
 
-        new Pagination(initialMessage, pages, interaction.user.id).paginate();
+        await new Pagination(interaction, pages).paginate();
     },
 });

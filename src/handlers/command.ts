@@ -1,11 +1,14 @@
 import {
     ApplicationCommandType,
     Collection,
+    InteractionContextType,
     type ApplicationCommandDataResolvable,
     type ApplicationCommandOptionData,
+    type ApplicationIntegrationType,
     type AutocompleteInteraction,
     type ChatInputCommandInteraction,
     type Client,
+    type LocalizationMap,
     type Message,
     type MessageContextMenuCommandInteraction,
     type PermissionResolvable,
@@ -34,6 +37,17 @@ export interface CommandOptions {
      * Server admins can override this in Server Settings > Integrations.
      */
     defaultMemberPermissions?: PermissionResolvable | null;
+    /**
+     * Where the command can be used: servers, DMs with the bot, or other private channels.
+     * Commands with server-only checks, such as adminOnly, default to servers.
+     */
+    contexts?: InteractionContextType[];
+    /** Who can install the command: a server, a user, or both. Discord uses the app's settings by default. */
+    integrationTypes?: ApplicationIntegrationType[];
+    /** Only show the command in age-restricted channels. */
+    nsfw?: boolean;
+    nameLocalizations?: LocalizationMap;
+    descriptionLocalizations?: LocalizationMap;
     options?: ApplicationCommandOptionData[];
 
     runSlash?: (client: Client<true>, interaction: ChatInputCommandInteraction) => unknown;
@@ -81,6 +95,11 @@ class Command {
     readonly allowedRoles: string[];
     readonly allowedChannels: string[];
     readonly defaultMemberPermissions?: PermissionResolvable | null;
+    readonly contexts?: InteractionContextType[];
+    readonly integrationTypes?: ApplicationIntegrationType[];
+    readonly nsfw: boolean;
+    readonly nameLocalizations?: LocalizationMap;
+    readonly descriptionLocalizations?: LocalizationMap;
     readonly options: ApplicationCommandOptionData[];
 
     readonly runSlash?: CommandOptions["runSlash"];
@@ -106,7 +125,18 @@ class Command {
         this.allowedRoles = options.allowedRoles ?? [];
         this.allowedChannels = options.allowedChannels ?? [];
         this.defaultMemberPermissions = options.defaultMemberPermissions;
+        this.integrationTypes = options.integrationTypes;
+        this.nsfw = options.nsfw ?? false;
+        this.nameLocalizations = options.nameLocalizations;
+        this.descriptionLocalizations = options.descriptionLocalizations;
         this.options = options.options ?? [];
+
+        const isServerOnly =
+            this.adminOnly ||
+            this.allowedRoles.length > 0 ||
+            this.allowedChannels.length > 0 ||
+            Boolean(this.defaultMemberPermissions);
+        this.contexts = options.contexts ?? (isServerOnly ? [InteractionContextType.Guild] : undefined);
 
         if (type === ApplicationCommandType.ChatInput) {
             this.runSlash = options.runSlash;
@@ -129,20 +159,29 @@ class Command {
 }
 
 /** Only the fields Discord knows about, in the shape discord.js expects. */
-export function toApplicationCommandData(command: Command): ApplicationCommandDataResolvable {
-    const { name, defaultMemberPermissions } = command;
-    const permissions = defaultMemberPermissions === undefined ? {} : { defaultMemberPermissions };
+export function toApplicationCommandData(
+    command: Command,
+    { isGlobal = true }: { isGlobal?: boolean } = {}
+): ApplicationCommandDataResolvable {
+    const { name, defaultMemberPermissions, nameLocalizations, nsfw, contexts, integrationTypes } = command;
 
-    if (command.type !== ApplicationCommandType.ChatInput) {
-        return { name, type: command.type, ...permissions };
-    }
+    const shared = {
+        name,
+        nameLocalizations,
+        nsfw,
+        ...(defaultMemberPermissions === undefined ? {} : { defaultMemberPermissions }),
+        // Discord only supports these two on global commands.
+        ...(isGlobal ? { contexts, integrationTypes } : {}),
+    };
+
+    if (command.type !== ApplicationCommandType.ChatInput) return { ...shared, type: command.type };
 
     return {
-        name,
+        ...shared,
         type: command.type,
         description: command.description ?? "",
+        descriptionLocalizations: command.descriptionLocalizations,
         options: command.options,
-        ...permissions,
     };
 }
 

@@ -79,7 +79,8 @@ function normalizeArgs(args: unknown[]): { scope: string | null; message: string
         return {
             scope,
             message: first.message,
-            meta: [first, ...values],
+            // The full error is only useful for its stack. The message is already in the line.
+            meta: showErrorStack() ? [first, ...values] : values,
         };
     }
 

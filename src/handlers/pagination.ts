@@ -1,7 +1,8 @@
-import type { Message, MessageComponentInteraction } from "discord.js";
+import type { Message, MessageComponentInteraction, RepliableInteraction } from "discord.js";
 import config from "../config";
 import { CreateComponents, CreateMessage } from "../lib/builders";
 import type { CreateMessageOptions } from "../lib/builders/CreateMessage";
+import { handleRunError } from "../lib/utils/errors";
 import logger from "../lib/utils/logger";
 
 export type Page = CreateMessage | CreateMessageOptions;
@@ -25,24 +26,32 @@ function getButtonRow(currentPageIndex: number, pageCount: number) {
         );
 }
 
+/** Shows one page at a time with buttons to move between them. */
 class Pagination {
-    private readonly message: Message;
     private readonly pages: CreateMessage[];
     private readonly usersAllowed: string[];
     private currentPageIndex = 0;
 
-    constructor(message: Message, pages: Page[], usersAllowed: string | string[]) {
-        this.message = message;
+    /**
+     * @param target The interaction or message to answer.
+     * @param usersAllowed Who can use the buttons. Defaults to the user who ran the command.
+     */
+    constructor(
+        private readonly target: RepliableInteraction | Message,
+        pages: Page[],
+        usersAllowed?: string | string[]
+    ) {
+        const owner = "author" in target ? target.author.id : target.user.id;
         this.pages = pages.map((page) => (page instanceof CreateMessage ? page : new CreateMessage(page)));
-        this.usersAllowed = Array.isArray(usersAllowed) ? usersAllowed : [usersAllowed];
+        this.usersAllowed = [usersAllowed ?? owner].flat();
     }
 
-    private getPayload() {
+    private getPayload(withButtons = this.pages.length > 1) {
         const { content, embeds, files, allowedMentions } = this.pages[this.currentPageIndex].build();
-        const buttons = getButtonRow(this.currentPageIndex, this.pages.length);
+        const buttons = withButtons ? getButtonRow(this.currentPageIndex, this.pages.length) : [];
 
         return {
-            content: content || null,
+            content,
             embeds: embeds ?? [],
             components: buttons.length ? [CreateComponents.row(buttons)] : [],
             files,
@@ -50,43 +59,55 @@ class Pagination {
         };
     }
 
-    async paginate(): Promise<void> {
-        if (!this.pages.length) {
-            logger.error("Pagination: No pages were provided");
-            return;
+    /** Send the first page. Interaction replies are edited through the interaction, so this also works in DMs. */
+    private async send(): Promise<{ message: Message; edit: (payload: object) => Promise<unknown> }> {
+        const { target } = this;
+
+        if ("author" in target) {
+            const message = await target.reply(this.getPayload());
+            return { message, edit: (payload) => message.edit(payload) };
         }
 
-        const filter = (i: MessageComponentInteraction) => this.usersAllowed.includes(i.user.id);
-        const collector = this.message.createMessageComponentCollector({ filter, time: 60000 * 10 });
+        const edit = (payload: object) => target.editReply(payload);
+        if (target.deferred || target.replied) return { message: await target.editReply(this.getPayload()), edit };
 
-        collector.on("collect", async (interaction) => {
-            const lastIndex = this.pages.length - 1;
+        const response = await target.reply({ ...this.getPayload(), withResponse: true });
+        const message = response.resource?.message;
+        if (!message) throw new Error("Pagination: Discord did not return the sent message");
+        return { message, edit };
+    }
 
-            switch (interaction.customId) {
-                case "paginate-first":
-                    this.currentPageIndex = 0;
-                    break;
-                case "paginate-previous":
-                    this.currentPageIndex = Math.max(this.currentPageIndex - 1, 0);
-                    break;
-                case "paginate-next":
-                    this.currentPageIndex = Math.min(this.currentPageIndex + 1, lastIndex);
-                    break;
-                case "paginate-last":
-                    this.currentPageIndex = lastIndex;
-                    break;
-                default:
-                    break;
+    async paginate(): Promise<void> {
+        if (!this.pages.length) throw new Error("Pagination: No pages were provided");
+
+        const { message, edit } = await this.send();
+        if (this.pages.length === 1) return;
+
+        // Interactions can only be edited for 15 minutes, so stop before that.
+        const collector = message.createMessageComponentCollector({ time: 60000 * 10 });
+
+        collector.on("collect", async (interaction: MessageComponentInteraction) => {
+            try {
+                if (!this.usersAllowed.includes(interaction.user.id)) {
+                    await new CreateMessage({ content: "These buttons aren't for you.", ephemeral: true }).send(interaction);
+                    return;
+                }
+
+                const lastIndex = this.pages.length - 1;
+                if (interaction.customId === "paginate-first") this.currentPageIndex = 0;
+                if (interaction.customId === "paginate-previous") this.currentPageIndex = Math.max(this.currentPageIndex - 1, 0);
+                if (interaction.customId === "paginate-next") this.currentPageIndex = Math.min(this.currentPageIndex + 1, lastIndex);
+                if (interaction.customId === "paginate-last") this.currentPageIndex = lastIndex;
+
+                await interaction.update(this.getPayload());
+            } catch (error) {
+                await handleRunError(interaction, error);
             }
-
-            await interaction.update(this.getPayload()).catch((error) => logger.error("Pagination", error));
         });
 
         collector.on("end", () => {
-            this.message.edit({ components: [] }).catch(() => null);
+            edit(this.getPayload(false)).catch((error) => logger.debug("Pagination", error));
         });
-
-        await this.message.edit(this.getPayload()).catch((error) => logger.error("Pagination", error));
     }
 }
 

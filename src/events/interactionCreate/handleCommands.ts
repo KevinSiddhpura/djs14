@@ -1,53 +1,21 @@
 import {
     MessageFlags,
-    PermissionFlagsBits,
+    type AutocompleteInteraction,
     type ChatInputCommandInteraction,
     type Client,
     type ContextMenuCommandInteraction,
     type Interaction,
 } from "discord.js";
-import config from "../../config";
+import { findRestriction } from "../../handlers/access";
 import type Command from "../../handlers/command";
 import { getCollection } from "../../handlers/command";
 import componentHandler from "../../handlers/interactions/componentHandler";
 import modalHandler from "../../handlers/interactions/modalHandler";
-import Utils from "../../lib/utils";
+import { handleRunError } from "../../lib/utils/errors";
 import logger from "../../lib/utils/logger";
 import type { BotEvent } from "../../types";
 
 type CommandInteraction = ChatInputCommandInteraction | ContextMenuCommandInteraction;
-
-/** Return the reason the user may not run the command here, or null when they may. */
-function findRestriction(command: Command, interaction: CommandInteraction): string | null {
-    const isDev = config.devs.includes(interaction.user.id);
-
-    if (!command.enabled) return "This command is disabled.";
-    if (command.devOnly && !isDev) return "This command is only for developers.";
-
-    if (command.adminOnly && !isDev && !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-        return "This command is only for administrators.";
-    }
-
-    if (command.allowedChannels.length > 0) {
-        const { guild, channelId } = interaction;
-        const isAllowed = guild && command.allowedChannels.some((input) => Utils.findChannel(input, guild)?.id === channelId);
-        if (!isAllowed) {
-            return `This command can only be used in the following channels: ${command.allowedChannels.join(", ")}`;
-        }
-    }
-
-    if (command.allowedRoles.length > 0) {
-        const isAllowed = interaction.inCachedGuild() && command.allowedRoles.some((input) => {
-            const role = Utils.findRole(input, interaction.guild);
-            return role && interaction.member.roles.cache.has(role.id);
-        });
-        if (!isAllowed) {
-            return `This command can only be used by the following roles: ${command.allowedRoles.join(", ")}`;
-        }
-    }
-
-    return null;
-}
 
 /** Pick the handler that matches the interaction type. */
 function resolveHandler(client: Client<true>, command: Command | undefined, interaction: CommandInteraction) {
@@ -63,6 +31,17 @@ function resolveHandler(client: Client<true>, command: Command | undefined, inte
     return undefined;
 }
 
+async function runAutocomplete(client: Client<true>, interaction: AutocompleteInteraction): Promise<void> {
+    try {
+        await getCollection().get(interaction.commandName)?.runAutocomplete?.(client, interaction);
+    } catch (error) {
+        logger.error(error);
+    }
+
+    // An empty list tells the user there are no suggestions instead of showing a loading error.
+    if (!interaction.responded) await interaction.respond([]).catch((error) => logger.debug(error));
+}
+
 const event: BotEvent = {
     /** Route every interaction to the matching component, modal or command handler. */
     run: async (client: Client<true>, interaction: Interaction) => {
@@ -76,16 +55,14 @@ const event: BotEvent = {
             return;
         }
 
+        if (interaction.isAutocomplete()) {
+            await runAutocomplete(client, interaction);
+            return;
+        }
+
+        if (!interaction.isChatInputCommand() && !interaction.isContextMenuCommand()) return;
+
         try {
-            if (interaction.isAutocomplete()) {
-                const command = getCollection().get(interaction.commandName);
-                if (command?.runAutocomplete) await command.runAutocomplete(client, interaction);
-                else await interaction.respond([]);
-                return;
-            }
-
-            if (!interaction.isChatInputCommand() && !interaction.isContextMenuCommand()) return;
-
             const command = getCollection().get(interaction.commandName);
             const run = resolveHandler(client, command, interaction);
 
@@ -97,7 +74,13 @@ const event: BotEvent = {
                 return;
             }
 
-            const restriction = findRestriction(command, interaction);
+            const restriction = findRestriction(command, {
+                user: interaction.user,
+                permissions: interaction.memberPermissions,
+                guild: interaction.guild,
+                member: interaction.inCachedGuild() ? interaction.member : null,
+                channelId: interaction.channelId,
+            });
             if (restriction) {
                 await interaction.reply({ content: restriction, flags: MessageFlags.Ephemeral });
                 return;
@@ -105,7 +88,7 @@ const event: BotEvent = {
 
             await run();
         } catch (error) {
-            logger.error(error);
+            await handleRunError(interaction, error);
         }
     },
 };

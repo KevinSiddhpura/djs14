@@ -1,4 +1,4 @@
-import type { Client, Guild, GuildBasedChannel, Role } from "discord.js";
+import { ApplicationCommandType, type Client, type Guild, type GuildBasedChannel, type Role } from "discord.js";
 import fs from "node:fs";
 import path from "node:path";
 import config from "../config";
@@ -62,7 +62,11 @@ class Utils {
                 throw new Error("dev_guild is required with --dev or when command registration scope is guild.");
             }
 
-            const body = isReset ? [] : getCommands().map(toApplicationCommandData);
+            const commands = getCommands()
+                // Prefix-only commands have nothing to run as a slash command.
+                .filter((command) => command.type !== ApplicationCommandType.ChatInput || command.runSlash)
+                .map((command) => toApplicationCommandData(command, { isGlobal: !useGuildScope }));
+            const body = isReset ? [] : commands;
             const registered = useGuildScope
                 ? await client.application.commands.set(body, dev_guild)
                 : await client.application.commands.set(body);
