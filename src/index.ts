@@ -1,10 +1,15 @@
 import "./env";
 import { Client, GatewayIntentBits } from "discord.js";
-import botConfig from "./config";
+import fs from "node:fs";
+import botConfig from "./settings";
 import Database from "./handlers/database";
 import runEvents from "./handlers/runEvents";
 import logger from "./lib/utils/logger";
 import Utils from "./lib/utils";
+
+if (["src/config.ts", "src/config.js"].some((file) => fs.existsSync(file))) {
+    logger.warn("src/config is no longer used. Move its settings to .env, as shown in example.env, then delete it.");
+}
 
 Database.initialize();
 Utils.requireCommands();

@@ -1,5 +1,5 @@
 import { MessageFlags, type Message, type MessageComponentInteraction, type RepliableInteraction } from "discord.js";
-import config from "../config";
+import config from "../settings";
 import { CreateComponents, CreateMessage } from "../lib/builders";
 import type { BuiltMessage, CreateMessageOptions } from "../lib/builders/CreateMessage";
 import { handleRunError } from "../lib/utils/errors";

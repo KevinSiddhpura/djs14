@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { Client, GatewayIntentBits, InteractionType, MessageFlags, PermissionFlagsBits, type ClientOptions } from "discord.js";
-import config from "../src/config";
+import config from "../src/settings";
 import runEvents from "../src/handlers/runEvents";
 import Utils from "../src/lib/utils";
 import { APP_ID, CHANNEL_ID, FakeDiscord, GUILD_ID } from "./fakeDiscord";
@@ -82,7 +82,7 @@ test.afterEach(() => {
 
 test("the bot logs in and registers its commands", () => {
     assert.equal(lastCommands().path, `/applications/${APP_ID}/commands`);
-    assert.equal(commandNames().length, 10);
+    assert.equal(commandNames().length, 11);
 });
 
 test("simple commands answer in servers and DMs", async () => {
@@ -200,6 +200,20 @@ test("/addon turns /moderation off and on in Discord", async () => {
         id: "1", name: "addon", type: 1, options: [{ type: 3, name: "name", value: "mod", focused: true }],
     }, from(ADMIN));
     assert.deepEqual((await answers(autocomplete))[0].choices, [{ name: "Moderator", value: "moderator" }]);
+});
+
+test("/backup saves and restores the databases", async () => {
+    config.devs = [ADMIN];
+    const id = command("backup", from(ADMIN));
+    await answers(id);
+    const [, saved] = await answers(press("backup:create:", from(ADMIN), discord.message(id)), 2);
+    const name = /backup:restore:([^"]+)/.exec(JSON.stringify(saved))![1];
+
+    const [question] = await answers(press(`backup:restore:${name}`, from(ADMIN), discord.message(id)));
+    assert.match(JSON.stringify(question), /every server/);
+    const [, restored] = await answers(press(`backup:restore-confirm:${name}`, from(ADMIN), discord.message(id)), 2);
+    assert.match(JSON.stringify(restored), /was restored/);
+    config.devs = [];
 });
 
 function moderate(action: string, sender: string, target: string | null, values: Record<string, string> = {}) {

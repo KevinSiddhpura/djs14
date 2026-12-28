@@ -11,7 +11,7 @@ import {
     PermissionFlagsBits,
     PermissionsBitField,
 } from "discord.js";
-import config from "../src/config";
+import config from "../src/settings";
 import interactionEvent from "../src/events/interactionCreate/handleCommands";
 import messageEvent from "../src/events/messageCreate/handleCommands";
 import Command, { getCollection } from "../src/handlers/command";
@@ -29,7 +29,7 @@ test("every built-in command loads and registers", async () => {
     Utils.requireCommands();
     const names = (await register()).map((command) => command.name).sort();
     assert.deepEqual(names, [
-        "Message Snapshot", "User Snapshot", "addon", "eval", "feedback", "help", "ping", "server", "ui",
+        "Message Snapshot", "User Snapshot", "addon", "backup", "eval", "feedback", "help", "ping", "server", "ui",
     ].sort());
 });
 

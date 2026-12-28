@@ -5,6 +5,7 @@
   "main": "dist/src/index.js",
   "type": "commonjs",
   "scripts": {
+    "backup": "node dist/src/backup.js",
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
     "dev": "tsx watch --exclude \"data/**\" src/index.ts --dev",
     "reset-cmds": "node dist/src/index.js --reset-cmds",

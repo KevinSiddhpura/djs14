@@ -50,6 +50,28 @@ interface HistoryRow {
     createdAt: number;
 }
 
+// Restoring a backup doesn't change who is banned in Discord. Keep the temporary bans that are active now,
+// so that old ones don't lift a newer ban and newer ones still end.
+modDb.keepOnRestore(() => {
+    const db = modDb.getDatabase();
+    const active = db.prepare("SELECT * FROM mod_history WHERE action = 'TEMPBAN' AND resolved = 0").all() as HistoryRow[];
+
+    return () =>
+        modDb.transaction(() => {
+            db.prepare("UPDATE mod_history SET resolved = 1, resolvedAt = ? WHERE action = 'TEMPBAN' AND resolved = 0").run(Date.now());
+            for (const { id, ...ban } of active) {
+                const { changes } = db
+                    .prepare(
+                        `UPDATE mod_history SET resolved = 0, resolvedAt = NULL
+                         WHERE action = 'TEMPBAN' AND guildId = ? AND targetId = ? AND createdAt = ?`
+                    )
+                    .run(ban.guildId, ban.targetId, ban.createdAt);
+                // The ban is newer than the backup.
+                if (!changes) modDb.insert('mod_history', ban);
+            }
+        });
+});
+
 /** Permission a member needs for each subcommand. */
 const REQUIRED_PERMISSIONS = {
     timeout: PermissionFlagsBits.ModerateMembers,

@@ -1,5 +1,5 @@
 import type { Client, Message } from "discord.js";
-import config from "../../config";
+import config from "../../settings";
 import { findRestriction } from "../../handlers/access";
 import { getCommands } from "../../handlers/command";
 import { handleRunError } from "../../lib/utils/errors";
