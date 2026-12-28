@@ -1,7 +1,10 @@
-\node_modules
+node_modules/
+dist/
+data/
+backup/
 errors.log
-\backup
 .env
-src/test.js
+src/config.ts
 src/config.js
-\data
+src/test.ts
+src/test.js
